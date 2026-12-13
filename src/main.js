@@ -28,13 +28,10 @@ import {
   deleteCloudShift,
   getActiveFirebaseConfig,
   initFirebaseIfConfigured,
-  loginWithEmail,
   loginWithGoogle,
   logoutFirebase,
   localStore,
   migrateLocalDataToCloud,
-  registerWithEmail,
-  resetPassword,
   saveCloudSettings,
   saveRuntimeConfig,
   subscribeAuth,
@@ -1811,21 +1808,25 @@ function renderAuthModal(mode) {
     `;
   }
 
-  const effectiveMode = source === 'env' && mode === 'config' ? 'login' : mode;
+  const effectiveMode = source === 'env' ? 'login' : mode === 'config' ? 'config' : 'login';
 
   return `
     <div class="modal-backdrop" data-action="close-modal-backdrop">
       <div class="modal-sheet" role="dialog" aria-modal="true">
         <div class="modal-header">
-          <h2>${effectiveMode === 'config' ? 'הגדרת חיבור Firebase' : effectiveMode === 'register' ? 'יצירת חשבון חדש' : effectiveMode === 'reset' ? 'איפוס סיסמה' : 'התחברות עם Firebase'}</h2>
+          <h2>${effectiveMode === 'config' ? 'הגדרת חיבור Firebase' : 'התחברות עם Google'}</h2>
           <button class="icon-btn" data-action="close-modal" aria-label="סגור"><span class="icon">${ICONS.close}</span></button>
         </div>
 
-        <div class="m3-btn-group" style="width:100%;margin-bottom:16px">
-          <button type="button" class="m3-btn-group-item ${effectiveMode === 'login' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="login">התחברות</button>
-          <button type="button" class="m3-btn-group-item ${effectiveMode === 'register' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="register">הרשמה</button>
-          ${source === 'env' ? '' : `<button type="button" class="m3-btn-group-item ${effectiveMode === 'config' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="config">חיבור פרויקט</button>`}
-        </div>
+        ${
+          source === 'env'
+            ? ''
+            : `
+          <div class="m3-btn-group" style="width:100%;margin-bottom:16px">
+            <button type="button" class="m3-btn-group-item ${effectiveMode === 'login' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="login">התחברות</button>
+            <button type="button" class="m3-btn-group-item ${effectiveMode === 'config' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="config">חיבור פרויקט</button>
+          </div>`
+        }
 
         ${state.authError ? `<div class="error-box">${escapeHtml(state.authError)}</div>` : ''}
         ${state.authMessage ? `<div class="success-box">${escapeHtml(state.authMessage)}</div>` : ''}
@@ -1842,7 +1843,7 @@ function renderAuthModal(mode) {
               <textarea id="firebase-config-textarea" class="m3-textarea" placeholder='{\n  "apiKey": "AIza...",\n  "authDomain": "my-app.firebaseapp.com",\n  "projectId": "my-app",\n  "appId": "1:123:web:abc"\n}'>${
                 config ? escapeHtml(JSON.stringify(config, null, 2)) : ''
               }</textarea>
-              <span class="field-hint">ודא שהפעלת ב-Firebase Console את <strong>Authentication</strong> (Google ו/או Email/Password) ואת <strong>Cloud Firestore</strong>.</span>
+              <span class="field-hint">ודא שהפעלת ב-Firebase Console את <strong>Authentication → Google</strong> ואת <strong>Cloud Firestore</strong>.</span>
             </div>
             <div class="modal-actions" style="justify-content:space-between">
               ${
@@ -1868,55 +1869,15 @@ function renderAuthModal(mode) {
             <span>הגדר פרטי פרויקט Firebase עכשיו</span>
           </button>
         `
-              : mode === 'reset'
-                ? `
-          <form id="auth-reset-form">
-            <div class="field-group">
-              <label class="field-label" for="reset-email">כתובת אימייל</label>
-              <input id="reset-email" class="m3-input" type="email" required placeholder="name@example.com" />
-            </div>
-            <div class="modal-actions">
-              <button type="button" class="m3-btn m3-btn-outlined" data-action="auth-switch-mode" data-mode="login">חזרה</button>
-              <button type="submit" class="m3-btn m3-btn-filled" ${state.authBusy ? 'disabled' : ''}>שלח קישור לאיפוס</button>
-            </div>
-          </form>
-        `
-                : `
-          <button type="button" class="m3-btn m3-btn-outlined" style="width:100%;height:48px;color:var(--md-on-surface)" data-action="firebase-google-login" ${state.authBusy ? 'disabled' : ''}>
-            <span class="icon">${ICONS.google}</span>
-            <span>המשך עם חשבון Google</span>
+              : `
+          <p class="card-subtitle" style="margin-bottom:18px;font-size:0.92rem">
+            התחבר באמצעות חשבון Google כדי לשמור ולסנכרן אוטומטית את כל המשמרות, שכר הבסיס והגדרות המס שלך ב-Firebase מכל מכשיר.
+          </p>
+
+          <button type="button" class="m3-btn m3-btn-filled" style="width:100%;height:50px;font-size:0.98rem" data-action="firebase-google-login" ${state.authBusy ? 'disabled' : ''}>
+            <span class="icon" style="background:#fff;border-radius:50%;width:26px;height:26px;padding:4px">${ICONS.google}</span>
+            <span>${state.authBusy ? 'מתחבר לחשבון Google...' : 'המשך עם חשבון Google'}</span>
           </button>
-
-          <div class="auth-divider">או באמצעות אימייל וסיסמה</div>
-
-          <form id="auth-email-form" data-mode="${mode}">
-            ${
-              mode === 'register'
-                ? `
-              <div class="field-group">
-                <label class="field-label" for="auth-name">שם מלא</label>
-                <input id="auth-name" class="m3-input" type="text" placeholder="ישראל ישראלי" required />
-              </div>`
-                : ''
-            }
-            <div class="field-group">
-              <label class="field-label" for="auth-email">אימייל</label>
-              <input id="auth-email" class="m3-input" type="email" required placeholder="name@example.com" />
-            </div>
-            <div class="field-group">
-              <label class="field-label" for="auth-password">
-                <span>סיסמה</span>
-                ${mode === 'login' ? `<button type="button" style="font-size:0.78rem;color:var(--md-primary);font-weight:700" data-action="auth-switch-mode" data-mode="reset">שכחת סיסמה?</button>` : ''}
-              </label>
-              <input id="auth-password" class="m3-input" type="password" required minlength="6" placeholder="לפחות 6 תווים" />
-            </div>
-
-            <div class="modal-actions">
-              <button type="submit" class="m3-btn m3-btn-filled" style="width:100%" ${state.authBusy ? 'disabled' : ''}>
-                ${state.authBusy ? 'מתחבר...' : mode === 'register' ? 'צור חשבון והתחבר' : 'התחבר לחשבון'}
-              </button>
-            </div>
-          </form>
         `
         }
       </div>
@@ -2219,53 +2180,6 @@ document.addEventListener('submit', async (e) => {
       render();
     } catch (err) {
       state.authError = err.message || 'שגיאה בפירוק ההגדרות';
-      render();
-    }
-    return;
-  }
-
-  if (e.target.id === 'auth-email-form') {
-    e.preventDefault();
-    const mode = e.target.dataset.mode;
-    const email = document.getElementById('auth-email').value;
-    const password = document.getElementById('auth-password').value;
-    const name = document.getElementById('auth-name')?.value || '';
-
-    state.authError = '';
-    state.authBusy = true;
-    render();
-    try {
-      if (mode === 'register') {
-        await registerWithEmail(email, password, name);
-        showToast('החשבון נוצר והתחברת בהצלחה!');
-      } else {
-        await loginWithEmail(email, password);
-        showToast('התחברת בהצלחה!');
-      }
-      state.modal = null;
-    } catch (err) {
-      state.authError = translateFirebaseError(err);
-    } finally {
-      state.authBusy = false;
-      render();
-    }
-    return;
-  }
-
-  if (e.target.id === 'auth-reset-form') {
-    e.preventDefault();
-    const email = document.getElementById('reset-email').value;
-    state.authError = '';
-    state.authBusy = true;
-    render();
-    try {
-      await resetPassword(email);
-      state.authMessage = 'קישור לאיפוס סיסמה נשלח לכתובת האימייל שלך.';
-      state.modal = { type: 'auth', mode: 'login' };
-    } catch (err) {
-      state.authError = translateFirebaseError(err);
-    } finally {
-      state.authBusy = false;
       render();
     }
   }

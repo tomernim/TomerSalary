@@ -7,10 +7,6 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  updateProfile,
-  sendPasswordResetEmail,
   signOut,
   onAuthStateChanged,
 } from 'firebase/auth';
@@ -188,29 +184,6 @@ export async function loginWithGoogle() {
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
   return cred.user;
-}
-
-export async function loginWithEmail(email, password) {
-  const { ready, auth } = initFirebaseIfConfigured();
-  if (!ready || !auth) throw new Error('Firebase אינו מוגדר עדיין.');
-  const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-  return cred.user;
-}
-
-export async function registerWithEmail(email, password, displayName) {
-  const { ready, auth } = initFirebaseIfConfigured();
-  if (!ready || !auth) throw new Error('Firebase אינו מוגדר עדיין.');
-  const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  if (displayName && displayName.trim()) {
-    await updateProfile(cred.user, { displayName: displayName.trim() });
-  }
-  return cred.user;
-}
-
-export async function resetPassword(email) {
-  const { ready, auth } = initFirebaseIfConfigured();
-  if (!ready || !auth) throw new Error('Firebase אינו מוגדר עדיין.');
-  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function logoutFirebase() {
