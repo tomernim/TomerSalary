@@ -30,6 +30,8 @@ import {
 import { ICONS, M3_SHAPES } from './lib/icons.js';
 import { createSampleShiftsForMonth } from './lib/sampleData.js';
 import {
+  batchDeleteCloudShifts,
+  batchUpsertCloudShifts,
   clearRuntimeConfig,
   deleteCloudShift,
   getActiveFirebaseConfig,
@@ -37,7 +39,6 @@ import {
   loginWithGoogle,
   logoutFirebase,
   localStore,
-  migrateLocalDataToCloud,
   saveCloudSettings,
   saveRuntimeConfig,
   subscribeAuth,
@@ -65,7 +66,7 @@ const state = {
   viewMonth: now.getMonth() + 1, // 1..12
   holidayGuideYear: now.getFullYear(),
   filter: 'all', // 'all' | 'overtime' | 'night' | 'rest'
-  settings: localStore.loadSettings(),
+  settings: { ...DEFAULT_SETTINGS },
   shifts: [],
   user: null,
   firebaseReady: false,
@@ -308,14 +309,15 @@ function parseFirebaseConfigInput(rawText) {
 async function persistSettings(patch) {
   state.settings = { ...state.settings, ...patch };
   applyThemeAttributes();
-  localStore.saveSettings(state.settings);
 
   if (state.user) {
     try {
-      await saveCloudSettings(state.user.uid, state.settings);
+      await saveCloudSettings(state.user.uid, patch);
     } catch (err) {
       showToast(translateFirebaseError(err));
     }
+  } else {
+    localStore.saveSettings(state.settings);
   }
   render();
 }
@@ -375,7 +377,7 @@ async function loadSampleDataForCurrentMonth() {
   const samples = createSampleShiftsForMonth(state.viewYear, state.viewMonth);
   if (state.user) {
     try {
-      await migrateLocalDataToCloud(state.user.uid, state.settings, samples);
+      await batchUpsertCloudShifts(state.user.uid, samples);
       showToast('נטענו משמרות לדוגמה לענן');
     } catch (err) {
       showToast(translateFirebaseError(err));
@@ -387,6 +389,28 @@ async function loadSampleDataForCurrentMonth() {
     }
     localStore.saveShifts(state.shifts);
     showToast('נטענו משמרות לדוגמה לחודש זה');
+  }
+  render();
+}
+
+async function removeSampleShifts() {
+  const sampleIds = state.shifts
+    .filter((s) => String(s.id || '').startsWith('sample-'))
+    .map((s) => s.id);
+  if (sampleIds.length === 0) return;
+
+  if (state.user) {
+    try {
+      await batchDeleteCloudShifts(state.user.uid, sampleIds);
+      showToast(`נמחקו ${sampleIds.length} משמרות דוגמה מהענן`);
+    } catch (err) {
+      showToast(translateFirebaseError(err));
+    }
+  } else {
+    const idSet = new Set(sampleIds);
+    state.shifts = state.shifts.filter((s) => !idSet.has(s.id));
+    localStore.saveShifts(state.shifts);
+    showToast(`נמחקו ${sampleIds.length} משמרות דוגמה`);
   }
   render();
 }
@@ -412,7 +436,7 @@ function bindFirebaseAuth() {
   if (!initRes.ready) {
     state.user = null;
     state.cloudSynced = false;
-    loadLocalInitialShifts();
+    loadLocalState();
     render();
     return;
   }
@@ -426,34 +450,26 @@ function bindFirebaseAuth() {
 
     if (!user) {
       state.cloudSynced = false;
-      loadLocalInitialShifts();
+      loadLocalState();
       render();
       return;
     }
 
-    const localShiftsBackup = localStore.loadShifts() || [];
-    let firstCloudCheck = true;
+    // Cloud Firestore is the sole source of truth when signed in.
+    // Never upload localStorage shifts or localStorage settings into Firestore automatically.
+    state.cloudSynced = false;
+    state.shifts = [];
+    state.settings = { ...DEFAULT_SETTINGS };
+    applyThemeAttributes();
 
     unsubCloud = subscribeCloudData(user.uid, {
       onSettings: (cloudSettings) => {
-        if (cloudSettings) {
-          state.settings = { ...DEFAULT_SETTINGS, ...cloudSettings };
-          applyThemeAttributes();
-          render();
-        } else {
-          saveCloudSettings(user.uid, state.settings).catch(() => {});
-        }
+        state.settings = cloudSettings ? { ...DEFAULT_SETTINGS, ...cloudSettings } : { ...DEFAULT_SETTINGS };
+        applyThemeAttributes();
+        render();
       },
       onShifts: (cloudShifts) => {
         state.cloudSynced = true;
-        if (firstCloudCheck && cloudShifts.length === 0 && localShiftsBackup.length > 0) {
-          firstCloudCheck = false;
-          migrateLocalDataToCloud(user.uid, state.settings, localShiftsBackup)
-            .then(() => showToast('הנתונים המקומיים סונכרנו לחשבון ה-Firebase שלך'))
-            .catch(() => {});
-          return;
-        }
-        firstCloudCheck = false;
         state.shifts = cloudShifts;
         render();
       },
@@ -466,15 +482,10 @@ function bindFirebaseAuth() {
   });
 }
 
-function loadLocalInitialShifts() {
-  const saved = localStore.loadShifts();
-  if (saved === null) {
-    const seeded = createSampleShiftsForMonth(state.viewYear, state.viewMonth);
-    state.shifts = seeded;
-    localStore.saveShifts(seeded);
-  } else {
-    state.shifts = saved;
-  }
+function loadLocalState() {
+  state.settings = localStore.loadSettings();
+  state.shifts = localStore.loadShifts();
+  applyThemeAttributes();
 }
 
 /* ==========================================================================
@@ -1008,6 +1019,15 @@ function renderDashboardView() {
               .join('')}
           </div>
 
+          ${(() => {
+            const sampleCount = state.shifts.filter((s) => String(s.id || '').startsWith('sample-')).length;
+            return sampleCount > 0
+              ? `<button class="m3-btn m3-btn-danger m3-btn-sm" data-action="delete-sample-shifts" title="מחק את כל משמרות הדוגמה בלחיצה אחת">
+                   <span class="icon">${ICONS.trash}</span>
+                   <span>מחק דוגמאות (${sampleCount})</span>
+                 </button>`
+              : '';
+          })()}
           <button class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-csv" title="ייצא דוח ל-Excel / CSV">
             <span class="icon">${ICONS.download}</span>
             <span>CSV</span>
@@ -2218,6 +2238,10 @@ document.addEventListener('click', async (e) => {
       await loadSampleDataForCurrentMonth();
       break;
 
+    case 'delete-sample-shifts':
+      await removeSampleShifts();
+      break;
+
     case 'export-csv':
       exportMonthCSV();
       break;
@@ -2282,9 +2306,10 @@ document.addEventListener('input', (e) => {
     const isNum = e.target.type === 'number' || settingKey === 'monthlyHoursDivisor';
     const val = isNum ? Number(e.target.value || 0) : e.target.value;
     state.settings = { ...state.settings, [settingKey]: val };
-    localStore.saveSettings(state.settings);
     if (state.user) {
-      saveCloudSettings(state.user.uid, state.settings).catch(() => {});
+      saveCloudSettings(state.user.uid, { [settingKey]: val }).catch(() => {});
+    } else {
+      localStore.saveSettings(state.settings);
     }
   }
 });
@@ -2302,9 +2327,10 @@ document.addEventListener('change', (e) => {
     const isNum = e.target.type === 'number' || settingKey === 'monthlyHoursDivisor';
     const val = isNum ? Number(e.target.value || 0) : e.target.value;
     state.settings = { ...state.settings, [settingKey]: val };
-    localStore.saveSettings(state.settings);
     if (state.user) {
-      saveCloudSettings(state.user.uid, state.settings).catch(() => {});
+      saveCloudSettings(state.user.uid, { [settingKey]: val }).catch(() => {});
+    } else {
+      localStore.saveSettings(state.settings);
     }
     render();
   }

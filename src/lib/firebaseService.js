@@ -254,15 +254,10 @@ export async function deleteCloudShift(uid, shiftId) {
   await deleteDoc(doc(db, 'users', uid, 'shifts', shiftId));
 }
 
-export async function migrateLocalDataToCloud(uid, settings, shifts) {
+export async function batchUpsertCloudShifts(uid, shifts) {
   const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid) return;
+  if (!ready || !db || !uid || !shifts?.length) return;
   const batch = writeBatch(db);
-  batch.set(doc(db, 'users', uid, 'meta', 'settings'), {
-    ...settings,
-    updatedAt: serverTimestamp(),
-  }, { merge: true });
-
   for (const shift of shifts) {
     const { id, ...payload } = shift;
     batch.set(doc(db, 'users', uid, 'shifts', id), {
@@ -273,8 +268,19 @@ export async function migrateLocalDataToCloud(uid, settings, shifts) {
   await batch.commit();
 }
 
+export async function batchDeleteCloudShifts(uid, shiftIds) {
+  const { ready, db } = initFirebaseIfConfigured();
+  if (!ready || !db || !uid || !shiftIds?.length) return;
+  const batch = writeBatch(db);
+  for (const id of shiftIds) {
+    batch.delete(doc(db, 'users', uid, 'shifts', id));
+  }
+  await batch.commit();
+}
+
 /**
- * Local storage helpers for instant Demo / Offline mode.
+ * Local storage helpers for offline / non-authenticated mode only.
+ * Never uploaded automatically to Firebase Cloud.
  */
 export const localStore = {
   loadSettings() {
@@ -296,8 +302,9 @@ export const localStore = {
   loadShifts() {
     try {
       const raw = localStorage.getItem(LOCAL_SHIFTS_KEY);
-      if (!raw) return null; // null signals first-time visit so sample shifts can seed
-      return JSON.parse(raw);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
