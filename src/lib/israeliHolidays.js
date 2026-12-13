@@ -185,7 +185,9 @@ export function isMinuteInStatutoryHoliday(absMin, dayNumberToYMD, holidayStartM
 }
 
 /**
- * List all 9 statutory Israeli holidays for a given Gregorian calendar year (sorted by date).
+ * List all 9 statutory Israeli holidays for any Gregorian calendar year (2025, 2026, 2027, 2028+),
+ * dynamically computed via the Hebrew calendar (sorted chronologically), including each holiday's
+ * statutory eve date when applicable.
  */
 export function getStatutoryHolidaysForYear(year) {
   const list = [];
@@ -196,7 +198,19 @@ export function getStatutoryHolidaysForYear(year) {
       const info = getIsraeliHolidayInfo(ymd);
       if (info && info.kind === 'holiday') {
         const dt = new Date(Date.UTC(year, m - 1, d));
-        list.push({ date: ymd, dayOfWeek: dt.getUTCDay(), name: info.name, id: info.id });
+        const prevDt = new Date(Date.UTC(year, m - 1, d - 1));
+        const prevYmd = `${prevDt.getUTCFullYear()}-${String(prevDt.getUTCMonth() + 1).padStart(2, '0')}-${String(prevDt.getUTCDate()).padStart(2, '0')}`;
+        const prevInfo = getIsraeliHolidayInfo(prevYmd);
+        const hasEve = prevInfo && prevInfo.kind === 'holiday_eve';
+        list.push({
+          date: ymd,
+          dayOfWeek: dt.getUTCDay(),
+          name: info.name,
+          id: info.id,
+          eveDate: hasEve ? prevYmd : null,
+          eveDayOfWeek: hasEve ? prevDt.getUTCDay() : null,
+          eveName: hasEve ? prevInfo.name : null,
+        });
       }
     }
   }

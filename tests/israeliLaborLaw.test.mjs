@@ -283,9 +283,71 @@ test('18. Non-statutory holidays (Hanukkah, Purim, Chol HaMoed, Lag BaOmer) stay
   }
 });
 
+test('19. All 9 statutory Israeli holidays for 2027 + their eves match official 5787/5788 calendar', () => {
+  const h2027 = getStatutoryHolidaysForYear(2027);
+  assert.equal(h2027.length, 9);
+  const expected2027 = [
+    { id: 'pesach_1', date: '2027-04-22', eveDate: '2027-04-21' },
+    { id: 'pesach_7', date: '2027-04-28', eveDate: '2027-04-27' },
+    { id: 'yom_haatzmaut', date: '2027-05-12', eveDate: '2027-05-11' },
+    { id: 'shavuot', date: '2027-06-11', eveDate: '2027-06-10' },
+    { id: 'rosh_hashanah_1', date: '2027-10-02', eveDate: '2027-10-01' },
+    { id: 'rosh_hashanah_2', date: '2027-10-03', eveDate: null },
+    { id: 'yom_kippur', date: '2027-10-11', eveDate: '2027-10-10' },
+    { id: 'sukkot_1', date: '2027-10-16', eveDate: '2027-10-15' },
+    { id: 'simchat_torah', date: '2027-10-23', eveDate: '2027-10-22' },
+  ];
+  assert.deepEqual(
+    h2027.map(({ id, date, eveDate }) => ({ id, date, eveDate })),
+    expected2027,
+  );
+});
+
+test('20. 2027 holiday shifts (Yom Kippur, Erev Pesach) & leap-year Purim (Adar II) payroll accuracy', () => {
+  // Mon 2027-10-11 Yom Kippur (8.6h threshold -> 10.6h shift = 8.6h @150%, 2h @175%)
+  const ykRes = calculatePayroll(
+    [{ id: 'yk27', date: '2027-10-11', startTime: '08:00', endTime: '18:36', dayType: 'regular' }],
+    baseSettings,
+  );
+  assert.equal(ykRes.shifts[0].statutoryHolidayMinutesCount, 636);
+  assert.equal(ykRes.shifts[0].buckets.rest150.minutes, 516); // 8.6h * 150 = 1290
+  assert.equal(ykRes.shifts[0].buckets.rest175.minutes, 120); // 2.0h * 175 = 350
+  assert.equal(ykRes.shifts[0].totalPay, 1640);
+
+  // Wed 2027-04-21 Erev Pesach: 12:00-20:00 (5h @100%, 2h @150%, 1h @175% = 975)
+  const epRes = calculatePayroll(
+    [{ id: 'ep27', date: '2027-04-21', startTime: '12:00', endTime: '20:00', dayType: 'regular' }],
+    baseSettings,
+  );
+  assert.equal(epRes.shifts[0].totalPay, 975);
+
+  // 2027 leap year (5787): 14 Adar I (2027-02-21) is NOT Purim; 14 Adar II (2027-03-23) is Purim (non-statutory -> 100%)
+  assert.equal(getIsraeliHolidayInfo('2027-02-21'), null);
+  assert.equal(getIsraeliHolidayInfo('2027-03-23')?.kind, 'non_statutory');
+  assert.equal(getIsraeliHolidayInfo('2027-03-23')?.id, 'purim');
+  const purimRes = calculatePayroll(
+    [{ id: 'purim27', date: '2027-03-23', startTime: '08:00', endTime: '16:00', dayType: 'regular' }],
+    baseSettings,
+  );
+  assert.equal(purimRes.shifts[0].restMinutesCount, 0);
+  assert.equal(purimRes.shifts[0].totalPay, 800);
+});
+
+test('21. 2028 & 2029 Yom HaAtzmaut statutory shifts (2028 Mon->Tue, 2029 Fri->Thu)', () => {
+  // 2028: 5 Iyar is Mon May 1 -> postponed to Tue May 2
+  assert.equal(getIsraeliHolidayInfo('2028-05-01')?.kind, 'holiday_eve');
+  assert.equal(getIsraeliHolidayInfo('2028-05-02')?.id, 'yom_haatzmaut');
+  // 2029: 5 Iyar is Fri Apr 20 -> moved earlier to Thu Apr 19
+  assert.equal(getIsraeliHolidayInfo('2029-04-18')?.kind, 'holiday_eve');
+  assert.equal(getIsraeliHolidayInfo('2029-04-19')?.id, 'yom_haatzmaut');
+  assert.equal(getIsraeliHolidayInfo('2029-04-20'), null);
+  assert.equal(getStatutoryHolidaysForYear(2028).length, 9);
+  assert.equal(getStatutoryHolidaysForYear(2029).length, 9);
+});
+
 /* ================= NEW: 2026 Israeli Net Salary Estimator ================= */
 
-test('19. 2026 Net Salary at Minimum Wage (6,443.85 ₪, 2.25 credit points, 6% pension)', () => {
+test('22. 2026 Net Salary at Minimum Wage (6,443.85 ₪, 2.25 credit points, 6% pension)', () => {
   const net = calculateIsraeliNetSalary({
     grossTotal: 6443.85,
     workPay: 6443.85,
@@ -302,7 +364,7 @@ test('19. 2026 Net Salary at Minimum Wage (6,443.85 ₪, 2.25 credit points, 6% 
   assert.equal(net.netSalary, 5782.06);
 });
 
-test('20. 2026 Net Salary at 20,000 ₪ verifies widened 2026 brackets (20% up to 19,000, 31% above) + BTL split at 7,703 ₪', () => {
+test('23. 2026 Net Salary at 20,000 ₪ verifies widened 2026 brackets (20% up to 19,000, 31% above) + BTL split at 7,703 ₪', () => {
   const net = calculateIsraeliNetSalary({
     grossTotal: 20000,
     workPay: 20000,
@@ -332,7 +394,7 @@ test('20. 2026 Net Salary at 20,000 ₪ verifies widened 2026 brackets (20% up t
   assert.equal(ISRAEL_TAX_2026.BTL_REDUCED_LIMIT, 7703);
 });
 
-test('21. High salary (65,000 ₪) applies 51,910 ₪ BTL ceiling and 50% surtax bracket above 60,130 ₪', () => {
+test('24. High salary (65,000 ₪) applies 51,910 ₪ BTL ceiling and 50% surtax bracket above 60,130 ₪', () => {
   const net = calculateIsraeliNetSalary({
     grossTotal: 65000,
     workPay: 65000,

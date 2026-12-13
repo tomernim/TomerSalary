@@ -57,6 +57,7 @@ const state = {
   heroMode: 'gross', // 'gross' | 'net'
   viewYear: now.getFullYear(),
   viewMonth: now.getMonth() + 1, // 1..12
+  holidayGuideYear: now.getFullYear(),
   filter: 'all', // 'all' | 'overtime' | 'night' | 'rest'
   settings: localStore.loadSettings(),
   shifts: [],
@@ -1386,7 +1387,7 @@ function renderSettingsView() {
         <div class="m3-switch-row" style="margin-top:10px;margin-bottom:0">
           <div>
             <div class="field-label">זיהוי אוטומטי של חגים בישראל (9 ימי חג חוקיים בלבד)</div>
-            <div class="field-hint">מזהה ראש השנה, כיפור, סוכות, פסח, עצמאות ושבועות + ערבי חג (ללא חול המועד/חנוכה/פורים)</div>
+            <div class="field-hint">מחושב דינמית לפי הלוח העברי לכל שנה (2026, 2027, 2028+): ראש השנה, כיפור, סוכות, פסח, עצמאות ושבועות + ערבי חג (ללא חול המועד/חנוכה/פורים)</div>
           </div>
           <button class="m3-switch" role="switch" aria-checked="${s.autoDetectHolidays !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="autoDetectHolidays" aria-label="זיהוי אוטומטי של חגים"></button>
         </div>
@@ -1522,7 +1523,12 @@ function renderSettingsView() {
 
 function renderLawGuideView() {
   const rate = getEffectiveHourlyRate(state.settings);
-  const yearHolidays = getStatutoryHolidaysForYear(state.viewYear);
+  const holidayYear = state.holidayGuideYear;
+  const yearHolidays = getStatutoryHolidaysForYear(holidayYear);
+  const baseYears = [2026, 2027, 2028];
+  const holidayYearChoices = baseYears.includes(holidayYear)
+    ? baseYears
+    : [holidayYear - 1, holidayYear, holidayYear + 1];
 
   return `
     <div class="law-rates-banner">
@@ -1538,14 +1544,30 @@ function renderLawGuideView() {
       </div>
     </div>
 
-    <!-- Dynamic 9 Statutory Israeli Holidays Calendar for Current Viewed Year -->
+    <!-- Dynamic 9 Statutory Israeli Holidays Calendar (2026, 2027, 2028+) -->
     <section class="surface-card" style="margin-bottom:18px" aria-label="לוח 9 ימי החג הממלכתיים">
       <div class="card-header">
         <div>
-          <h2>לוח 9 ימי החג המזכים ב-150%+ לשנת ${state.viewYear} (מזוהה אוטומטית)</h2>
-          <div class="card-subtitle">רק ימי השבתון הקבועים בפקודת סדרי השלטון והמשפט ובחוק יום העצמאות (כולל ערבי חג מקוצרים)</div>
+          <h2>לוח 9 ימי החג המזכים ב-150%+ לשנת ${holidayYear} (מזוהה אוטומטית)</h2>
+          <div class="card-subtitle">רק ימי השבתון הקבועים בפקודת סדרי השלטון והמשפט ובחוק יום העצמאות — מחושב דינמית לפי הלוח העברי לכל שנה (2026, 2027, 2028+)</div>
         </div>
-        <span class="tag-pill tertiary">9 ימי חג חוקיים</span>
+        <div class="holiday-year-controls">
+          <div class="m3-btn-group" role="group" aria-label="בחירת שנת לוח חגים">
+            <button type="button" class="m3-btn-group-item" data-action="step-holiday-year" data-delta="-1" title="שנה קודמת" aria-label="שנה קודמת">
+              <span class="icon">${ICONS.chevronRight}</span>
+            </button>
+            ${holidayYearChoices
+              .map(
+                (y) =>
+                  `<button type="button" class="m3-btn-group-item tabular ${y === holidayYear ? 'active' : ''}" data-action="set-holiday-year" data-year="${y}" id="btn-holiday-year-${y}">${y}</button>`,
+              )
+              .join('')}
+            <button type="button" class="m3-btn-group-item" data-action="step-holiday-year" data-delta="1" title="שנה הבאה" aria-label="שנה הבאה">
+              <span class="icon">${ICONS.chevronLeft}</span>
+            </button>
+          </div>
+          <span class="tag-pill tertiary">9 ימי חג חוקיים</span>
+        </div>
       </div>
 
       <div class="holiday-year-grid tabular">
@@ -1554,7 +1576,12 @@ function renderLawGuideView() {
             (h) => `
           <div class="holiday-year-item">
             <strong>${escapeHtml(h.name)}</strong>
-            <span>יום ${HEBREW_DAYS_FULL[h.dayOfWeek]} · <bdi class="ltr-inline">${formatShortHebDate(h.date)}.${state.viewYear}</bdi></span>
+            <span>יום ${HEBREW_DAYS_FULL[h.dayOfWeek]} · <bdi class="ltr-inline">${formatShortHebDate(h.date)}.${holidayYear}</bdi></span>
+            <span class="holiday-eve-meta">${
+              h.eveDate
+                ? `ערב חג (תקן 7ש׳): יום ${HEBREW_DAYS_FULL[h.eveDayOfWeek]} · <bdi class="ltr-inline">${formatShortHebDate(h.eveDate)}.${holidayYear}</bdi>`
+                : 'המשך רציף מיום א׳ (48 שעות חג)'
+            }</span>
           </div>`,
           )
           .join('')}
@@ -1963,6 +1990,7 @@ document.addEventListener('click', async (e) => {
       if (state.viewMonth < 1) {
         state.viewMonth = 12;
         state.viewYear -= 1;
+        state.holidayGuideYear = state.viewYear;
       }
       render();
       break;
@@ -1972,9 +2000,26 @@ document.addEventListener('click', async (e) => {
       if (state.viewMonth > 12) {
         state.viewMonth = 1;
         state.viewYear += 1;
+        state.holidayGuideYear = state.viewYear;
       }
       render();
       break;
+
+    case 'set-holiday-year': {
+      const yr = Number(target.dataset.year);
+      if (Number.isFinite(yr) && yr >= 2020 && yr <= 2050) {
+        state.holidayGuideYear = yr;
+        render();
+      }
+      break;
+    }
+
+    case 'step-holiday-year': {
+      const delta = Number(target.dataset.delta || 0);
+      state.holidayGuideYear = Math.min(2050, Math.max(2020, state.holidayGuideYear + delta));
+      render();
+      break;
+    }
 
     case 'set-filter':
       state.filter = target.dataset.filter;
