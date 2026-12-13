@@ -99,10 +99,10 @@ export async function clearRuntimeConfig() {
 }
 
 export function getActiveFirebaseConfig() {
-  const runtime = readRuntimeConfig();
-  if (runtime) return { config: runtime, source: 'runtime' };
   const envCfg = readEnvConfig();
   if (envCfg) return { config: envCfg, source: 'env' };
+  const runtime = readRuntimeConfig();
+  if (runtime) return { config: runtime, source: 'runtime' };
   return { config: null, source: 'none' };
 }
 

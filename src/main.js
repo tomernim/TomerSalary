@@ -1504,9 +1504,9 @@ function renderSettingsView() {
         </div>
 
         <div class="chip-row" style="margin-top:10px">
-          <button class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-auth" data-mode="config">
+          <button class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-auth" data-mode="${state.firebaseSource === 'env' ? (state.user ? 'account' : 'login') : 'config'}">
             <span class="icon">${ICONS.firebase}</span>
-            <span>הגדרת Firebase</span>
+            <span>${state.firebaseSource === 'env' ? (state.user ? 'חשבון Firebase' : 'התחבר עם Firebase') : 'הגדרת Firebase'}</span>
           </button>
           <button class="m3-btn m3-btn-outlined m3-btn-sm" data-action="toggle-theme">
             <span class="icon">${s.colorScheme === 'dark' ? ICONS.sun : ICONS.moon}</span>
@@ -1799,8 +1799,8 @@ function renderAuthModal(mode) {
 
           <p class="card-subtitle">כל המשמרות והגדרות השכר שלך נשמרות אוטומטית ובזמן אמת ב-Cloud Firestore ומאובטחות לחשבונך בלבד.</p>
 
-          <div class="modal-actions" style="justify-content:space-between">
-            <button type="button" class="m3-btn m3-btn-outlined" data-action="auth-switch-mode" data-mode="config">הגדרות פרויקט</button>
+          <div class="modal-actions" style="justify-content:${source === 'env' ? 'flex-end' : 'space-between'}">
+            ${source === 'env' ? '' : '<button type="button" class="m3-btn m3-btn-outlined" data-action="auth-switch-mode" data-mode="config">הגדרות פרויקט</button>'}
             <button type="button" class="m3-btn m3-btn-danger" data-action="firebase-logout">
               <span class="icon">${ICONS.logout}</span>
               <span>התנתק</span>
@@ -1811,25 +1811,27 @@ function renderAuthModal(mode) {
     `;
   }
 
+  const effectiveMode = source === 'env' && mode === 'config' ? 'login' : mode;
+
   return `
     <div class="modal-backdrop" data-action="close-modal-backdrop">
       <div class="modal-sheet" role="dialog" aria-modal="true">
         <div class="modal-header">
-          <h2>${mode === 'config' ? 'הגדרת חיבור Firebase' : mode === 'register' ? 'יצירת חשבון חדש' : mode === 'reset' ? 'איפוס סיסמה' : 'התחברות עם Firebase'}</h2>
+          <h2>${effectiveMode === 'config' ? 'הגדרת חיבור Firebase' : effectiveMode === 'register' ? 'יצירת חשבון חדש' : effectiveMode === 'reset' ? 'איפוס סיסמה' : 'התחברות עם Firebase'}</h2>
           <button class="icon-btn" data-action="close-modal" aria-label="סגור"><span class="icon">${ICONS.close}</span></button>
         </div>
 
         <div class="m3-btn-group" style="width:100%;margin-bottom:16px">
-          <button type="button" class="m3-btn-group-item ${mode === 'login' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="login">התחברות</button>
-          <button type="button" class="m3-btn-group-item ${mode === 'register' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="register">הרשמה</button>
-          <button type="button" class="m3-btn-group-item ${mode === 'config' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="config">חיבור פרויקט</button>
+          <button type="button" class="m3-btn-group-item ${effectiveMode === 'login' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="login">התחברות</button>
+          <button type="button" class="m3-btn-group-item ${effectiveMode === 'register' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="register">הרשמה</button>
+          ${source === 'env' ? '' : `<button type="button" class="m3-btn-group-item ${effectiveMode === 'config' ? 'active' : ''}" style="flex:1" data-action="auth-switch-mode" data-mode="config">חיבור פרויקט</button>`}
         </div>
 
         ${state.authError ? `<div class="error-box">${escapeHtml(state.authError)}</div>` : ''}
         ${state.authMessage ? `<div class="success-box">${escapeHtml(state.authMessage)}</div>` : ''}
 
         ${
-          mode === 'config'
+          effectiveMode === 'config'
             ? `
           <p class="card-subtitle" style="margin-bottom:12px">
             העתק את אובייקט <code>firebaseConfig</code> מ-<strong>Firebase Console → Project Settings → Your apps</strong> והדבק כאן (אפשר גם להגדיר בקובץ <code>.env</code>).
