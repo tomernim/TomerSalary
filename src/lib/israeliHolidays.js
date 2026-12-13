@@ -152,10 +152,13 @@ export function getIsraeliHolidayInfo(ymd) {
 
 /**
  * Check if an absolute UTC minute falls inside an Israeli statutory holiday window
- * (from holidayStartMin on a statutory holiday eve until holidayEndMin on the statutory holiday,
- * continuously across both days of Rosh Hashanah).
+ * (from candle-lighting / holiday entry on a statutory holiday eve until nightfall / exit
+ * on the statutory holiday, continuously across both days of Rosh Hashanah).
+ *
+ * Accepts either a per-date resolver `(ymd) => ({ entryMin, exitMin })` for dynamic city-based
+ * times, or legacy fixed numeric `(holidayStartMin, holidayEndMin)`.
  */
-export function isMinuteInStatutoryHoliday(absMin, dayNumberToYMD, holidayStartMin, holidayEndMin) {
+export function isMinuteInStatutoryHoliday(absMin, dayNumberToYMD, holidayStartOrResolver, holidayEndMin) {
   const dayNumber = Math.floor(absMin / 1440);
   const minOfDay = ((absMin % 1440) + 1440) % 1440;
   const ymd = dayNumberToYMD(dayNumber);
@@ -163,15 +166,26 @@ export function isMinuteInStatutoryHoliday(absMin, dayNumberToYMD, holidayStartM
 
   if (!info) return null;
 
+  const resolveBounds = () => {
+    if (typeof holidayStartOrResolver === 'function') {
+      const t = holidayStartOrResolver(ymd);
+      return { entryMin: t.entryMin, exitMin: t.exitMin };
+    }
+    return { entryMin: holidayStartOrResolver, exitMin: holidayEndMin };
+  };
+
   if (info.kind === 'holiday') {
-    if (info.continuesNextDay || minOfDay < holidayEndMin) {
+    if (info.continuesNextDay) return info;
+    const { exitMin } = resolveBounds();
+    if (minOfDay < exitMin) {
       return info;
     }
     return null;
   }
 
   if (info.kind === 'holiday_eve') {
-    if (minOfDay >= holidayStartMin) {
+    const { entryMin } = resolveBounds();
+    if (minOfDay >= entryMin) {
       return {
         kind: 'holiday',
         id: info.id,

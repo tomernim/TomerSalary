@@ -18,6 +18,9 @@ import {
   isMinuteInStatutoryHoliday,
 } from './israeliHolidays.js';
 import {
+  getEffectiveShabbatTimesForDate,
+} from './israeliZmanim.js';
+import {
   DEFAULT_TAX_SETTINGS,
   calculateIsraeliNetSalary,
 } from './israeliNetSalary.js';
@@ -51,8 +54,10 @@ export const DEFAULT_SETTINGS = {
   workweekType: '5_days',       // '5_days' | '6_days'
   shortenedDay: 4,              // 0=Sun .. 4=Thu (default Thursday)
   restDay: 'saturday',          // 'saturday' | 'friday' | 'sunday'
-  shabbatStart: '17:00',        // Rest/holiday entry time on eve day
-  shabbatEnd: '20:00',          // Rest/holiday exit time on rest/holiday day
+  shabbatTimeMode: 'auto',      // 'auto' (dynamic by city & date) | 'manual' (fixed shabbatStart/shabbatEnd)
+  city: 'tel_aviv',             // Israeli city ID for dynamic candle lighting & nightfall
+  shabbatStart: '17:00',        // Manual fallback rest/holiday entry time on eve day
+  shabbatEnd: '20:00',          // Manual fallback rest/holiday exit time on rest/holiday day
   holidayEveHours: 7,           // 7 or 8 hours on holiday eve
   autoDetectHolidays: true,     // Automatically detect Israel's 9 statutory holidays & eves
   defaultBreakMinutes: 0,       // Default unpaid break minutes
@@ -132,8 +137,8 @@ function getRestDayIndices(restDay) {
 }
 
 /**
- * Check if an absolute minute falls inside the configured weekly rest window
- * (e.g., Friday 17:00 through Saturday 20:00).
+ * Check if an absolute minute falls inside the weekly rest window
+ * (either dynamic daily sunset/nightfall for the selected Israeli city, or manual fixed hours).
  */
 export function isMinuteInRestWindow(absMin, settings) {
   const dayNumber = Math.floor(absMin / 1440);
@@ -142,11 +147,13 @@ export function isMinuteInRestWindow(absMin, settings) {
   const dow = (((dayNumber + 4) % 7) + 7) % 7;
 
   const { eveDow, restDow } = getRestDayIndices(settings.restDay);
-  const startMin = parseTimeHM(settings.shabbatStart || '17:00');
-  const endMin = parseTimeHM(settings.shabbatEnd || '20:00');
+  if (dow !== eveDow && dow !== restDow) return false;
 
-  if (dow === eveDow && minOfDay >= startMin) return true;
-  if (dow === restDow && minOfDay < endMin) return true;
+  const ymd = dayNumberToYMD(dayNumber);
+  const zmanim = getEffectiveShabbatTimesForDate(ymd, settings);
+
+  if (dow === eveDow && minOfDay >= zmanim.entryMin) return true;
+  if (dow === restDow && minOfDay < zmanim.exitMin) return true;
   return false;
 }
 
@@ -280,8 +287,7 @@ function createEmptyBuckets() {
 export function calculatePayroll(shifts = [], userSettings = {}) {
   const settings = { ...DEFAULT_SETTINGS, ...userSettings };
   const baseHourlyRate = getEffectiveHourlyRate(settings);
-  const holidayStartMin = parseTimeHM(settings.shabbatStart || '17:00');
-  const holidayEndMin = parseTimeHM(settings.shabbatEnd || '20:00');
+  const resolveHolidayTimes = (ymd) => getEffectiveShabbatTimesForDate(ymd, settings);
 
   // Prepare & sort shifts chronologically
   const prepared = shifts
@@ -369,7 +375,8 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
     let weeklyOtMinutesInShift = 0;
     let dailyOtMinutesInShift = 0;
 
-    const holidayEveStartAbs = shift.dateInfo.dayNumber * 1440 + holidayStartMin;
+    const shiftZmanim = resolveHolidayTimes(shift.date);
+    const holidayEveStartAbs = shift.dateInfo.dayNumber * 1440 + shiftZmanim.entryMin;
 
     for (let m = shift.startAbs; m < shift.endAbs; m++) {
       // Skip unpaid break window
@@ -396,7 +403,7 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
         const inRest = isMinuteInRestWindow(m, settings);
         const autoHol =
           settings.autoDetectHolidays !== false
-            ? isMinuteInStatutoryHoliday(m, dayNumberToYMD, holidayStartMin, holidayEndMin)
+            ? isMinuteInStatutoryHoliday(m, dayNumberToYMD, resolveHolidayTimes)
             : null;
         if (inRest) shabbatMinutesCount++;
         if (autoHol) {
@@ -499,9 +506,20 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
       const prefix = statutoryHolidayMinutesCount === shift.netMinutes ? `חג: ${hName}` : `חלקית בחג: ${hName}`;
       tags.push({ id: 'auto_holiday', label: `${prefix} (150%+)`, tone: 'tertiary' });
     } else if (shabbatMinutesCount > 0) {
+      const { eveDow, restDow } = getRestDayIndices(settings.restDay);
+      let shabbatLabel = 'מנוחה שבועית (150%+)';
+      if (shabbatMinutesCount < shift.netMinutes) {
+        if (shift.dateInfo.dayOfWeek === eveDow) {
+          shabbatLabel = `שבת מ-${shiftZmanim.entryTime} (150%+)`;
+        } else if (shift.dateInfo.dayOfWeek === restDow) {
+          shabbatLabel = `שבת עד ${shiftZmanim.exitTime} (150%+)`;
+        } else {
+          shabbatLabel = 'חלקית בשבת (150%+)';
+        }
+      }
       tags.push({
         id: 'shabbat',
-        label: shabbatMinutesCount === shift.netMinutes ? 'מנוחה שבועית (150%+)' : 'חלקית בשבת (150%+)',
+        label: shabbatLabel,
         tone: 'tertiary',
       });
     } else if (shift.dayType === 'weekday_only') {
@@ -540,6 +558,7 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
 
     calculatedShifts.push({
       ...shift,
+      zmanim: shiftZmanim,
       buckets,
       totalPay: round2(shiftTotalPay),
       effectiveHourlyRate: round2(shiftEffectiveHourly),

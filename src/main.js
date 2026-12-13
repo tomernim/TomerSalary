@@ -18,6 +18,12 @@ import {
   getStatutoryHolidaysForYear,
 } from './lib/israeliHolidays.js';
 import {
+  ISRAEL_CITIES,
+  getCityById,
+  getEffectiveShabbatTimesForDate,
+  getUpcomingShabbatPreview,
+} from './lib/israeliZmanim.js';
+import {
   ISRAEL_TAX_2026,
   calculateIsraeliNetSalary,
 } from './lib/israeliNetSalary.js';
@@ -1373,16 +1379,60 @@ function renderSettingsView() {
           </div>
         </div>
 
-        <div class="field-row-2">
-          <div class="field-group">
-            <label class="field-label" for="input-shabbat-start">כניסת שבת / חג</label>
-            <input id="input-shabbat-start" class="m3-input tabular" type="time" value="${escapeHtml(s.shabbatStart)}" data-setting-input="shabbatStart" />
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="input-shabbat-end">צאת שבת / חג</label>
-            <input id="input-shabbat-end" class="m3-input tabular" type="time" value="${escapeHtml(s.shabbatEnd)}" data-setting-input="shabbatEnd" />
+        <div class="field-group">
+          <label class="field-label">זמני כניסת ויציאת שבת / חג</label>
+          <div class="m3-btn-group" role="group" aria-label="אופן קביעת זמני שבת וחג">
+            <button type="button" class="m3-btn-group-item ${s.shabbatTimeMode !== 'manual' ? 'active' : ''}" data-action="setting-set" data-key="shabbatTimeMode" data-val="auto" id="btn-shabbat-auto">אוטומטי לפי עיר ותאריך</button>
+            <button type="button" class="m3-btn-group-item ${s.shabbatTimeMode === 'manual' ? 'active' : ''}" data-action="setting-set" data-key="shabbatTimeMode" data-val="manual" id="btn-shabbat-manual">שעה קבועה ידנית</button>
           </div>
         </div>
+
+        ${
+          s.shabbatTimeMode !== 'manual'
+            ? (() => {
+                const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                const preview = getUpcomingShabbatPreview(todayYmd, s);
+                return `
+          <div class="field-group">
+            <label class="field-label" for="select-israel-city">עיר בישראל (לחישוב דינמי של כניסה ויציאה בכל תאריך)</label>
+            <select id="select-israel-city" class="m3-select" data-setting-input="city">
+              ${ISRAEL_CITIES.map(
+                (c) =>
+                  `<option value="${c.id}" ${(s.city || 'tel_aviv') === c.id ? 'selected' : ''}>${escapeHtml(c.name)} (${c.candleOffsetMin} דק׳ לפני שקיעה)</option>`,
+              ).join('')}
+            </select>
+
+            <div class="zmanim-preview-card" id="zmanim-preview-card">
+              <div class="zmanim-preview-head">
+                <strong>שבת הקרובה ב${escapeHtml(preview.city.name)}</strong>
+                <span class="tag-pill primary tabular"><bdi class="ltr-inline">${formatShortHebDate(preview.fridayYmd)}–${formatShortHebDate(preview.saturdayYmd)}</bdi></span>
+              </div>
+              <div class="zmanim-preview-times tabular">
+                <div class="zmanim-time-pill">
+                  <span>כניסת שבת (שישי)</span>
+                  <strong><bdi class="ltr-inline">${preview.entryTime}</bdi></strong>
+                </div>
+                <div class="zmanim-time-pill">
+                  <span>צאת שבת (מוצ"ש)</span>
+                  <strong><bdi class="ltr-inline">${preview.exitTime}</bdi></strong>
+                </div>
+              </div>
+              <div class="field-hint">מתעדכן אוטומטית לכל תאריך בשנה (שקיעה פחות ${preview.city.candleOffsetMin} דק׳ · צאת הכוכבים 8.5° · כולל שעון קיץ/חורף).</div>
+            </div>
+          </div>`;
+              })()
+            : `
+          <div class="field-row-2">
+            <div class="field-group">
+              <label class="field-label" for="input-shabbat-start">כניסת שבת / חג (קבוע)</label>
+              <input id="input-shabbat-start" class="m3-input tabular" type="time" value="${escapeHtml(s.shabbatStart)}" data-setting-input="shabbatStart" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="input-shabbat-end">צאת שבת / חג (קבוע)</label>
+              <input id="input-shabbat-end" class="m3-input tabular" type="time" value="${escapeHtml(s.shabbatEnd)}" data-setting-input="shabbatEnd" />
+            </div>
+          </div>`
+        }
 
         <div class="m3-switch-row" style="margin-top:10px;margin-bottom:0">
           <div>
@@ -1529,6 +1579,8 @@ function renderLawGuideView() {
   const holidayYearChoices = baseYears.includes(holidayYear)
     ? baseYears
     : [holidayYear - 1, holidayYear, holidayYear + 1];
+  const isAutoTimes = state.settings.shabbatTimeMode !== 'manual';
+  const activeCity = getCityById(state.settings.city);
 
   return `
     <div class="law-rates-banner">
@@ -1549,7 +1601,11 @@ function renderLawGuideView() {
       <div class="card-header">
         <div>
           <h2>לוח 9 ימי החג המזכים ב-150%+ לשנת ${holidayYear} (מזוהה אוטומטית)</h2>
-          <div class="card-subtitle">רק ימי השבתון הקבועים בפקודת סדרי השלטון והמשפט ובחוק יום העצמאות — מחושב דינמית לפי הלוח העברי לכל שנה (2026, 2027, 2028+)</div>
+          <div class="card-subtitle">רק ימי השבתון הקבועים בחוק — מחושב דינמית לכל שנה לפי הלוח העברי ${
+            isAutoTimes
+              ? `וזמני כניסה/יציאה ב<strong>${escapeHtml(activeCity.name)}</strong>`
+              : `(שעות ידניות: ${escapeHtml(state.settings.shabbatStart)}–${escapeHtml(state.settings.shabbatEnd)})`
+          }</div>
         </div>
         <div class="holiday-year-controls">
           <div class="m3-btn-group" role="group" aria-label="בחירת שנת לוח חגים">
@@ -1572,18 +1628,26 @@ function renderLawGuideView() {
 
       <div class="holiday-year-grid tabular">
         ${yearHolidays
-          .map(
-            (h) => `
+          .map((h) => {
+            const holTimes = getEffectiveShabbatTimesForDate(h.date, state.settings);
+            const eveTimes = h.eveDate ? getEffectiveShabbatTimesForDate(h.eveDate, state.settings) : null;
+            const isRosh1 = h.id === 'rosh_hashanah_1';
+            let metaLine;
+            if (h.eveDate && eveTimes) {
+              const exitPart = isRosh1
+                ? 'ממשיך ליום ב׳'
+                : `צאת חג <bdi class="ltr-inline">${holTimes.exitTime}</bdi>`;
+              metaLine = `ערב חג (${HEBREW_DAYS_FULL[h.eveDayOfWeek]} <bdi class="ltr-inline">${formatShortHebDate(h.eveDate)}</bdi>): כניסה <bdi class="ltr-inline">${eveTimes.entryTime}</bdi> · ${exitPart}`;
+            } else {
+              metaLine = `המשך רציף מיום א׳ · צאת חג <bdi class="ltr-inline">${holTimes.exitTime}</bdi>`;
+            }
+            return `
           <div class="holiday-year-item">
             <strong>${escapeHtml(h.name)}</strong>
             <span>יום ${HEBREW_DAYS_FULL[h.dayOfWeek]} · <bdi class="ltr-inline">${formatShortHebDate(h.date)}.${holidayYear}</bdi></span>
-            <span class="holiday-eve-meta">${
-              h.eveDate
-                ? `ערב חג (תקן 7ש׳): יום ${HEBREW_DAYS_FULL[h.eveDayOfWeek]} · <bdi class="ltr-inline">${formatShortHebDate(h.eveDate)}.${holidayYear}</bdi>`
-                : 'המשך רציף מיום א׳ (48 שעות חג)'
-            }</span>
-          </div>`,
-          )
+            <span class="holiday-eve-meta">${metaLine}</span>
+          </div>`;
+          })
           .join('')}
       </div>
 
@@ -1645,32 +1709,62 @@ function renderModal() {
 }
 
 function renderShiftHolidayCallout(shift) {
-  if (!shift.date || state.settings.autoDetectHolidays === false) return '';
-  const info = getIsraeliHolidayInfo(shift.date);
-  if (!info) return '';
+  if (!shift.date) return '';
 
-  if (info.kind === 'holiday') {
-    return `
-      <div class="holiday-callout statutory">
-        <span class="icon">${ICONS.sparkles}</span>
-        <span>זוהה חג שבתון בחוק: <strong>${escapeHtml(info.name)}</strong> — יחושב אוטומטית בתעריף 150% / 175% / 200%!</span>
-      </div>`;
+  const z = getEffectiveShabbatTimesForDate(shift.date, state.settings);
+  const locSuffix = z.mode === 'auto' && z.city ? ` ב${escapeHtml(z.city.name)}` : '';
+  const blocks = [];
+
+  const info = state.settings.autoDetectHolidays !== false ? getIsraeliHolidayInfo(shift.date) : null;
+  if (info) {
+    if (info.kind === 'holiday') {
+      const endText = info.continuesNextDay
+        ? ' (ממשיך ברצף ליום ב׳)'
+        : ` עד צאת החג (<bdi class="ltr-inline">${z.exitTime}</bdi>${locSuffix})`;
+      blocks.push(`
+        <div class="holiday-callout statutory">
+          <span class="icon">${ICONS.sparkles}</span>
+          <span>זוהה חג שבתון בחוק: <strong>${escapeHtml(info.name)}</strong> — תעריף 150%/175%/200%${endText}!</span>
+        </div>`);
+    } else if (info.kind === 'holiday_eve') {
+      blocks.push(`
+        <div class="holiday-callout eve">
+          <span class="icon">${ICONS.sparkles}</span>
+          <span>זוהה ערב חג בחוק: <strong>${escapeHtml(info.name)}</strong> — תקן יום מקוצר (7ש׳) + 150% מכניסת החג (<bdi class="ltr-inline">${z.entryTime}</bdi>${locSuffix}).</span>
+        </div>`);
+    } else if (info.kind === 'non_statutory') {
+      blocks.push(`
+        <div class="holiday-callout non-statutory">
+          <span class="icon">${ICONS.info}</span>
+          <span>תאריך זה חל ב<strong>${escapeHtml(info.name)}</strong> — אינו חג שבתון בחוק ולכן מחושב כיום חול רגיל (100%).</span>
+        </div>`);
+    }
   }
-  if (info.kind === 'holiday_eve') {
-    return `
-      <div class="holiday-callout eve">
-        <span class="icon">${ICONS.sparkles}</span>
-        <span>זוהה ערב חג בחוק: <strong>${escapeHtml(info.name)}</strong> — תקן יום מקוצר (7ש׳) + 150% מכניסת החג (${escapeHtml(state.settings.shabbatStart)}).</span>
-      </div>`;
+
+  // Also show dynamic Shabbat / weekly rest entry or exit time on eve/rest day
+  const { dayOfWeek } = parseDateYMD(shift.date);
+  const restDay = state.settings.restDay || 'saturday';
+  const eveDow = restDay === 'friday' ? 4 : restDay === 'sunday' ? 6 : 5;
+  const restDow = restDay === 'friday' ? 5 : restDay === 'sunday' ? 0 : 6;
+  const restLabel = restDay === 'friday' ? 'יום שישי' : restDay === 'sunday' ? 'יום ראשון' : 'שבת';
+
+  if (shift.dayType !== 'weekday_only') {
+    if (dayOfWeek === eveDow && info?.kind !== 'holiday_eve' && info?.kind !== 'holiday') {
+      blocks.push(`
+        <div class="holiday-callout eve">
+          <span class="icon">${ICONS.sun}</span>
+          <span>כניסת ${restLabel}${locSuffix} בתאריך זה: <strong><bdi class="ltr-inline">${z.entryTime}</bdi></strong> — שעות משעה זו יחושבו אוטומטית ב-<bdi class="ltr-inline">150%+</bdi>.</span>
+        </div>`);
+    } else if (dayOfWeek === restDow && info?.kind !== 'holiday') {
+      blocks.push(`
+        <div class="holiday-callout statutory">
+          <span class="icon">${ICONS.moon}</span>
+          <span>צאת ${restLabel}${locSuffix} בתאריך זה: <strong><bdi class="ltr-inline">${z.exitTime}</bdi></strong> — שעות עד שעה זו יחושבו אוטומטית ב-<bdi class="ltr-inline">150%+</bdi>.</span>
+        </div>`);
+    }
   }
-  if (info.kind === 'non_statutory') {
-    return `
-      <div class="holiday-callout non-statutory">
-        <span class="icon">${ICONS.info}</span>
-        <span>תאריך זה חל ב<strong>${escapeHtml(info.name)}</strong> — אינו חג שבתון בחוק ולכן מחושב כיום חול רגיל (100%).</span>
-      </div>`;
-  }
-  return '';
+
+  return blocks.join('');
 }
 
 function renderShiftModal(shift) {
@@ -2196,7 +2290,22 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('change', (e) => {
-  if (e.target.dataset?.settingInput) {
+  const shiftField = e.target.dataset?.shiftField;
+  if (shiftField && state.modal?.type === 'shift') {
+    state.modal.shift[shiftField] = shiftField === 'breakMinutes' ? Number(e.target.value || 0) : e.target.value;
+    updateShiftPreviewLive();
+    return;
+  }
+
+  const settingKey = e.target.dataset?.settingInput;
+  if (settingKey) {
+    const isNum = e.target.type === 'number' || settingKey === 'monthlyHoursDivisor';
+    const val = isNum ? Number(e.target.value || 0) : e.target.value;
+    state.settings = { ...state.settings, [settingKey]: val };
+    localStore.saveSettings(state.settings);
+    if (state.user) {
+      saveCloudSettings(state.user.uid, state.settings).catch(() => {});
+    }
     render();
   }
 });

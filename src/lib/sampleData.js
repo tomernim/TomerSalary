@@ -76,7 +76,7 @@ export function createSampleShiftsForMonth(year, month) {
       breakMinutes: 0,
       breakPaid: true,
       dayType: 'regular',
-      note: 'משמרת שישי שנכנסת לשבת (17:00+)',
+      note: 'משמרת שישי שנכנסת לשבת (לפי שעת הכניסה בעירך)',
     },
   ];
 

@@ -13,6 +13,10 @@ import {
   calculateIsraeliNetSalary,
   ISRAEL_TAX_2026,
 } from '../src/lib/israeliNetSalary.js';
+import {
+  ISRAEL_CITIES,
+  getSolarZmanimForDate,
+} from '../src/lib/israeliZmanim.js';
 
 const baseSettings = {
   ...DEFAULT_SETTINGS,
@@ -21,6 +25,7 @@ const baseSettings = {
   workweekType: '5_days',
   shortenedDay: 4, // Thursday
   restDay: 'saturday',
+  shabbatTimeMode: 'manual',
   shabbatStart: '17:00',
   shabbatEnd: '20:00',
   travelDaily: 0,
@@ -405,3 +410,83 @@ test('24. High salary (65,000 ₪) applies 51,910 ₪ BTL ceiling and 50% surtax
   // BTL capped at 51,910: 7703*0.0104 + (51910-7703)*0.07 = 80.1112 + 3094.49 = 3174.60
   assert.equal(net.nationalInsurance, 3174.6);
 });
+
+/* ================= NEW: Dynamic Shabbat & Holiday Times by City & Date ================= */
+
+test('25. Dynamic Shabbat zmanim match official Israeli calendars in winter (IST) and summer (IDT)', () => {
+  assert.equal(DEFAULT_SETTINGS.shabbatTimeMode, 'auto');
+  assert.equal(DEFAULT_SETTINGS.city, 'tel_aviv');
+  assert.ok(ISRAEL_CITIES.length >= 25);
+
+  // Winter Fri 2026-12-18 / Sat 2026-12-19 (IST UTC+2)
+  const tlvWinFri = getSolarZmanimForDate('2026-12-18', 'tel_aviv');
+  const tlvWinSat = getSolarZmanimForDate('2026-12-19', 'tel_aviv');
+  assert.equal(tlvWinFri.entryTime, '16:19');
+  assert.equal(tlvWinSat.exitTime, '17:19');
+  assert.equal(tlvWinFri.isDST, false);
+
+  const jlmWinFri = getSolarZmanimForDate('2026-12-18', 'jerusalem');
+  const jlmWinSat = getSolarZmanimForDate('2026-12-19', 'jerusalem');
+  assert.equal(jlmWinFri.entryTime, '15:58');
+  assert.equal(jlmWinSat.exitTime, '17:18');
+
+  const hfaWinFri = getSolarZmanimForDate('2026-12-18', 'haifa');
+  const hfaWinSat = getSolarZmanimForDate('2026-12-19', 'haifa');
+  assert.equal(hfaWinFri.entryTime, '16:06');
+  assert.equal(hfaWinSat.exitTime, '17:17');
+
+  // Summer Fri 2027-06-04 (IDT UTC+3)
+  const jlmSumFri = getSolarZmanimForDate('2027-06-04', 'jerusalem');
+  const tlvSumFri = getSolarZmanimForDate('2027-06-04', 'tel_aviv');
+  assert.equal(jlmSumFri.entryTime, '19:01');
+  assert.equal(tlvSumFri.entryTime, '19:23');
+  assert.equal(tlvSumFri.isDST, true);
+
+  // Summer Sat 2026-05-30 Havdalah Jerusalem
+  const jlmMaySat = getSolarZmanimForDate('2026-05-30', 'jerusalem');
+  assert.equal(jlmMaySat.exitTime, '20:20');
+});
+
+test('26. Dynamic payroll: Jerusalem Friday shift earns more Shabbat minutes than Tel Aviv (40m vs 20m offset)', () => {
+  const shift = [{ id: 'fri-win', date: '2026-12-18', startTime: '14:00', endTime: '19:00', dayType: 'regular' }];
+  const tlv = calculatePayroll(shift, { ...baseSettings, shabbatTimeMode: 'auto', city: 'tel_aviv' }).shifts[0];
+  const jlm = calculatePayroll(shift, { ...baseSettings, shabbatTimeMode: 'auto', city: 'jerusalem' }).shifts[0];
+
+  // Tel Aviv entry 16:19 => 14:00-16:19 = 139 min @100%, 16:19-19:00 = 161 min @150%
+  assert.equal(tlv.buckets.regular100.minutes, 139);
+  assert.equal(tlv.buckets.rest150.minutes, 161);
+
+  // Jerusalem entry 15:58 => 14:00-15:58 = 118 min @100%, 15:58-19:00 = 182 min @150%
+  assert.equal(jlm.buckets.regular100.minutes, 118);
+  assert.equal(jlm.buckets.rest150.minutes, 182);
+  assert.ok(jlm.totalPay > tlv.totalPay);
+});
+
+test('27. Dynamic seasonal shift: Tel Aviv Friday 14:00-19:00 enters Shabbat in winter (16:19) but stays 100% regular in summer (19:23)', () => {
+  const autoTlv = { ...baseSettings, shabbatTimeMode: 'auto', city: 'tel_aviv' };
+  const winter = calculatePayroll(
+    [{ id: 'w', date: '2026-12-18', startTime: '14:00', endTime: '19:00', dayType: 'regular' }],
+    autoTlv,
+  ).shifts[0];
+  const summer = calculatePayroll(
+    [{ id: 's', date: '2027-06-04', startTime: '14:00', endTime: '19:00', dayType: 'regular' }],
+    autoTlv,
+  ).shifts[0];
+
+  assert.equal(winter.shabbatMinutesCount, 161);
+  assert.equal(summer.shabbatMinutesCount, 0);
+  assert.equal(summer.buckets.regular100.minutes, 300);
+  assert.equal(summer.totalPay, 500);
+});
+
+test('28. Dynamic holiday entry by city: 2027 Erev Pesach (2027-04-21) enters earlier in Jerusalem (18:31) than Tel Aviv (18:54)', () => {
+  const shift = [{ id: 'ep27-dyn', date: '2027-04-21', startTime: '16:00', endTime: '20:00', dayType: 'regular' }];
+  const jlm = calculatePayroll(shift, { ...baseSettings, shabbatTimeMode: 'auto', city: 'jerusalem' }).shifts[0];
+  const tlv = calculatePayroll(shift, { ...baseSettings, shabbatTimeMode: 'auto', city: 'tel_aviv' }).shifts[0];
+
+  // Jerusalem entry 18:31 -> 18:31-20:00 = 89 min @150%; Tel Aviv entry 18:54 -> 18:54-20:00 = 66 min @150%
+  assert.equal(jlm.statutoryHolidayMinutesCount, 89);
+  assert.equal(tlv.statutoryHolidayMinutesCount, 66);
+  assert.ok(jlm.totalPay > tlv.totalPay);
+});
+
