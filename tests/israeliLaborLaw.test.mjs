@@ -490,3 +490,41 @@ test('28. Dynamic holiday entry by city: 2027 Erev Pesach (2027-04-21) enters ea
   assert.ok(jlm.totalPay > tlv.totalPay);
 });
 
+/* ================= NEW: Per-Shift Custom Base Hourly Wage ================= */
+
+test('29. Shift with customHourlyRate applies all overtime (125%/150%) and Shabbat (150%/175%) multipliers on the custom rate', () => {
+  // Default base rate is 100 ₪/h, shift overrides to 80 ₪/h:
+  // 11.6h weekday: 8.6h*80 = 688, 2h*100 = 200, 1h*120 = 120 => 1008
+  const wd = calculatePayroll(
+    [{ id: 'cr1', date: '2026-12-13', startTime: '08:00', endTime: '19:36', dayType: 'regular', customHourlyRate: 80 }],
+    baseSettings,
+  ).shifts[0];
+  assert.equal(wd.hasCustomRate, true);
+  assert.equal(wd.baseHourlyRate, 80);
+  assert.equal(wd.totalPay, 1008);
+  assert.equal(wd.regularBasePay, 688);
+  assert.equal(wd.tags.some((t) => t.id === 'custom_rate'), true);
+
+  // Shabbat shift with custom rate 60 ₪/h (10.6h): 8.6h*90 = 774, 2h*105 = 210 => 984
+  const sh = calculatePayroll(
+    [{ id: 'cr2', date: '2026-12-19', startTime: '08:00', endTime: '18:36', dayType: 'shabbat', customHourlyRate: 60 }],
+    baseSettings,
+  ).shifts[0];
+  assert.equal(sh.totalPay, 984);
+  assert.equal(sh.regularBasePay, 516); // 8.6h * 60 base 100% rate
+});
+
+test('30. Mixed shifts (default rate + custom rate) compute combined regularBasePay accurately for 2026 pension', () => {
+  const res = calculatePayroll(
+    [
+      { id: 'm1', date: '2026-12-13', startTime: '08:00', endTime: '16:00', dayType: 'regular' }, // 8h * 100 = 800
+      { id: 'm2', date: '2026-12-14', startTime: '08:00', endTime: '16:00', dayType: 'regular', customHourlyRate: 150 }, // 8h * 150 = 1200
+    ],
+    { ...baseSettings, enablePension: true, pensionEmployeePct: 6, pensionBaseMode: 'regular_base' },
+  );
+  assert.equal(res.totals.workPay, 2000);
+  assert.equal(res.netEstimate.pensionBase, 2000);
+  assert.equal(res.netEstimate.pensionEmployee, 120); // 6% of 2000
+});
+
+

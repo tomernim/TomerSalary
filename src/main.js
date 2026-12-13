@@ -187,7 +187,8 @@ function getFilteredPayroll() {
   }
 
   const totalRegularMinutes = buckets.regular100.minutes + buckets.rest150.minutes;
-  const regularBasePay = Math.round(((totalRegularMinutes / 60) * payrollAll.baseHourlyRate) * 100) / 100;
+  const regularBasePay =
+    Math.round(monthShifts.reduce((acc, s) => acc + (s.regularBasePay || 0), 0) * 100) / 100;
 
   const uniqueDaysWorked = uniqueDates.size;
   let travelPay = uniqueDaysWorked * Math.max(0, Number(state.settings.travelDaily || 0));
@@ -323,6 +324,7 @@ async function persistSettings(patch) {
 }
 
 async function saveShift(shiftObj) {
+  const customRateNum = shiftObj.useCustomRate ? Number(shiftObj.customHourlyRate) : NaN;
   const shift = {
     id: shiftObj.id || `sh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     date: shiftObj.date,
@@ -331,6 +333,10 @@ async function saveShift(shiftObj) {
     breakMinutes: Number(shiftObj.breakMinutes || 0),
     breakPaid: Boolean(shiftObj.breakPaid),
     dayType: shiftObj.dayType || 'regular',
+    customHourlyRate:
+      Number.isFinite(customRateNum) && customRateNum > 0
+        ? Math.round(customRateNum * 100) / 100
+        : null,
     note: String(shiftObj.note || '').trim(),
   };
 
@@ -565,6 +571,7 @@ function exportMonthCSV() {
       'יציאה',
       'הפסקה (דק׳)',
       'שעות נטו',
+      'שכר בסיס לשעה (₪)',
       '100% רגילות',
       '125% נוספות',
       '150% נוספות',
@@ -585,6 +592,7 @@ function exportMonthCSV() {
       s.endTime,
       s.unpaidBreakMin,
       (s.netMinutes / 60).toFixed(2),
+      s.baseHourlyRate.toFixed(2),
       (s.buckets.regular100.minutes / 60).toFixed(2),
       (s.buckets.ot125.minutes / 60).toFixed(2),
       (s.buckets.ot150.minutes / 60).toFixed(2),
@@ -630,10 +638,17 @@ function openShiftModal(existing = null) {
     Math.min(now.getDate(), new Date(Date.UTC(state.viewYear, state.viewMonth, 0)).getUTCDate()),
   ).padStart(2, '0')}`;
 
+  const existingCustomRate =
+    existing && Number(existing.customHourlyRate) > 0 ? Number(existing.customHourlyRate) : '';
+
   state.modal = {
     type: 'shift',
     shift: existing
-      ? { ...existing }
+      ? {
+          ...existing,
+          useCustomRate: Boolean(existingCustomRate),
+          customHourlyRate: existingCustomRate,
+        }
       : {
           id: null,
           date: todayStr,
@@ -642,6 +657,8 @@ function openShiftModal(existing = null) {
           breakMinutes: state.settings.defaultBreakMinutes || 30,
           breakPaid: state.settings.breakPaid,
           dayType: 'regular',
+          useCustomRate: false,
+          customHourlyRate: '',
           note: '',
         },
   };
@@ -1787,9 +1804,27 @@ function renderShiftHolidayCallout(shift) {
   return blocks.join('');
 }
 
+function getRecentCustomRates() {
+  const seen = new Set();
+  const out = [];
+  const sorted = [...state.shifts].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  for (const s of sorted) {
+    const r = Number(s.customHourlyRate);
+    if (Number.isFinite(r) && r > 0 && !seen.has(r)) {
+      seen.add(r);
+      out.push(r);
+      if (out.length >= 4) break;
+    }
+  }
+  return out;
+}
+
 function renderShiftModal(shift) {
-  const preview = previewSingleShift(shift, state.shifts, state.settings);
+  const preview = previewSingleShift(normalizeShiftForPreview(shift), state.shifts, state.settings);
   const isEdit = Boolean(shift.id);
+  const defaultRate = getEffectiveHourlyRate(state.settings);
+  const defaultRateDisplay = Number.isInteger(defaultRate) ? String(defaultRate) : defaultRate.toFixed(2);
+  const recentCustomRates = getRecentCustomRates();
 
   return `
     <div class="modal-backdrop" data-action="close-modal-backdrop">
@@ -1843,6 +1878,40 @@ function renderShiftModal(shift) {
                 <button type="button" class="m3-btn-group-item ${shift.breakPaid ? 'active' : ''}" data-action="shift-break-paid" data-val="true">בתשלום</button>
               </div>
             </div>
+          </div>
+
+          <!-- Per-Shift Base Hourly Wage Override -->
+          <div class="field-group">
+            <label class="field-label">שכר בסיס למשמרת זו</label>
+            <div class="m3-btn-group" role="group" aria-label="בחירת שכר בסיס למשמרת">
+              <button type="button" class="m3-btn-group-item ${!shift.useCustomRate ? 'active' : ''}" data-action="shift-rate-mode" data-val="default" id="btn-shift-rate-default">
+                ברירת מחדל (${defaultRateDisplay} ₪/ש׳)
+              </button>
+              <button type="button" class="m3-btn-group-item ${shift.useCustomRate ? 'active' : ''}" data-action="shift-rate-mode" data-val="custom" id="btn-shift-rate-custom">
+                שכר שונה למשמרת זו
+              </button>
+            </div>
+            ${
+              shift.useCustomRate
+                ? `
+              <div class="custom-rate-input-wrap">
+                <input id="shift-custom-rate" class="m3-input tabular" type="number" min="1" step="0.5" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
+                ${
+                  recentCustomRates.length > 0
+                    ? `<div class="chip-row">
+                         ${recentCustomRates
+                           .map(
+                             (r) =>
+                               `<button type="button" class="m3-chip tabular" data-action="apply-custom-rate" data-rate="${r}">${Number.isInteger(r) ? r : r.toFixed(2)} ₪/ש׳</button>`,
+                           )
+                           .join('')}
+                       </div>`
+                    : ''
+                }
+                <span class="field-hint">כל חוקי השעות הנוספות (<bdi class="ltr-inline">125%/150%</bdi>) והשבת/חג (<bdi class="ltr-inline">150%/175%/200%</bdi>) יחושבו אוטומטית על בסיס שכר זה.</span>
+              </div>`
+                : ''
+            }
           </div>
 
           <div class="field-group">
@@ -1900,7 +1969,7 @@ function renderShiftPreviewInner(preview) {
     <div class="modal-preview-top">
       <div>
         <div style="font-size:0.8rem;font-weight:700;opacity:0.8">חישוב צפוי למשמרת זו</div>
-        <div class="tabular" style="font-size:0.86rem;font-weight:600">${formatMinutesToHM(preview.netMinutes)} שעות נטו · תקן יומי ${(preview.activeThresholdMin / 60).toFixed(1)} ש׳</div>
+        <div class="tabular" style="font-size:0.86rem;font-weight:600">${formatMinutesToHM(preview.netMinutes)} שעות נטו · תקן יומי ${(preview.activeThresholdMin / 60).toFixed(1)} ש׳ · ${preview.baseHourlyRate.toFixed(2)} ₪/ש׳</div>
       </div>
       <div class="modal-preview-pay tabular">${formatCurrencyILS(preview.totalPay)}</div>
     </div>
@@ -2067,11 +2136,19 @@ function render() {
   ensureClockTicker();
 }
 
+function normalizeShiftForPreview(shift) {
+  const num = shift.useCustomRate ? Number(shift.customHourlyRate) : NaN;
+  return {
+    ...shift,
+    customHourlyRate: Number.isFinite(num) && num > 0 ? num : null,
+  };
+}
+
 function updateShiftPreviewLive() {
   if (!state.modal || state.modal.type !== 'shift') return;
   const previewBox = document.getElementById('shift-live-preview');
   if (previewBox) {
-    const preview = previewSingleShift(state.modal.shift, state.shifts, state.settings);
+    const preview = previewSingleShift(normalizeShiftForPreview(state.modal.shift), state.shifts, state.settings);
     previewBox.innerHTML = renderShiftPreviewInner(preview);
   }
   const holidayBox = document.getElementById('shift-holiday-callout');
@@ -2199,6 +2276,29 @@ document.addEventListener('click', async (e) => {
     case 'shift-day-type':
       if (state.modal?.type === 'shift') {
         state.modal.shift.dayType = target.dataset.val;
+        render();
+      }
+      break;
+
+    case 'shift-rate-mode':
+      if (state.modal?.type === 'shift') {
+        const isCustom = target.dataset.val === 'custom';
+        state.modal.shift.useCustomRate = isCustom;
+        if (!isCustom) {
+          state.modal.shift.customHourlyRate = '';
+        }
+        render();
+        if (isCustom) {
+          const inp = document.getElementById('shift-custom-rate');
+          if (inp) inp.focus();
+        }
+      }
+      break;
+
+    case 'apply-custom-rate':
+      if (state.modal?.type === 'shift') {
+        state.modal.shift.useCustomRate = true;
+        state.modal.shift.customHourlyRate = Number(target.dataset.rate);
         render();
       }
       break;

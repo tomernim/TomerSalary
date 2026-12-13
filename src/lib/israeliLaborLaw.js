@@ -361,11 +361,21 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
     let dailyOtMin = continuedFromPrevious ? prevDailyOtMin : 0;
     const activeThresholdMin = continuedFromPrevious ? prevThresholdMin : shift.dailyThresholdMin;
 
+    // Per-shift custom base hourly rate override (if provided and > 0)
+    const rawCustomRate =
+      shift.customHourlyRate !== undefined &&
+      shift.customHourlyRate !== null &&
+      shift.customHourlyRate !== ''
+        ? Number(shift.customHourlyRate)
+        : NaN;
+    const hasCustomRate = Number.isFinite(rawCustomRate) && rawCustomRate > 0;
+    const shiftBaseHourly = hasCustomRate ? rawCustomRate : baseHourlyRate;
+
     // Effective hourly rate (includes optional contractual night shift premium if configured)
     const nightMultiplier = shift.isNightShift && Number(settings.nightBonusPercent) > 0
       ? 1 + Number(settings.nightBonusPercent) / 100
       : 1;
-    const shiftEffectiveHourly = baseHourlyRate * nightMultiplier;
+    const shiftEffectiveHourly = shiftBaseHourly * nightMultiplier;
     const ratePerMinute = shiftEffectiveHourly / 60;
 
     let restMinutesCount = 0;
@@ -547,6 +557,17 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
       });
     }
 
+    if (hasCustomRate) {
+      const rateDisplay = Number.isInteger(shiftBaseHourly)
+        ? String(shiftBaseHourly)
+        : shiftBaseHourly.toFixed(2);
+      tags.push({
+        id: 'custom_rate',
+        label: `שכר מותאם (${rateDisplay} ₪/ש׳)`,
+        tone: 'primary',
+      });
+    }
+
     // Shift-level legal warnings
     const warnings = [];
     if (shift.netMinutes > ISRAEL_LABOR_LAW_2026.MAX_DAILY_HOURS_LEGAL * 60) {
@@ -555,12 +576,22 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
     if (shift.grossMinutes > 360 && shift.rawBreakMin === 0) {
       warnings.push('ביום עבודה מעל 6 שעות קיימת זכאות להפסקה של 45 דק׳ (30 רצופות)');
     }
+    if (hasCustomRate && shiftBaseHourly < ISRAEL_LABOR_LAW_2026.MIN_WAGE_HOURLY - 0.001) {
+      warnings.push(`שכר השעה המותאם (${shiftBaseHourly.toFixed(2)} ₪) נמוך משכר המינימום החוקי (${ISRAEL_LABOR_LAW_2026.MIN_WAGE_HOURLY.toFixed(2)} ₪)`);
+    }
+
+    const shiftRegularMinutes = buckets.regular100.minutes + buckets.rest150.minutes;
+    const shiftRegularBasePay = round2((shiftRegularMinutes / 60) * shiftBaseHourly);
 
     calculatedShifts.push({
       ...shift,
       zmanim: shiftZmanim,
       buckets,
       totalPay: round2(shiftTotalPay),
+      baseHourlyRate: round2(shiftBaseHourly),
+      hasCustomRate,
+      customHourlyRate: hasCustomRate ? round2(shiftBaseHourly) : null,
+      regularBasePay: shiftRegularBasePay,
       effectiveHourlyRate: round2(shiftEffectiveHourly),
       otMinutes: shiftOtMinutes,
       dailyOtMinutesInShift,
@@ -640,8 +671,8 @@ export function calculatePayroll(shifts = [], userSettings = {}) {
   const totalBreakMinutes = calculatedShifts.reduce((acc, s) => acc + s.unpaidBreakMin, 0);
   const totalWorkPay = Object.values(totalBuckets).reduce((acc, b) => acc + b.pay, 0);
   const totalRegularMinutes = totalBuckets.regular100.minutes + totalBuckets.rest150.minutes;
-  // Statutory pension base (base 100% rate for non-overtime hours)
-  const regularBasePay = (totalRegularMinutes / 60) * baseHourlyRate;
+  // Statutory pension base (base 100% rate per shift for non-overtime hours)
+  const regularBasePay = calculatedShifts.reduce((acc, s) => acc + s.regularBasePay, 0);
 
   const uniqueDaysWorked = uniqueWorkDates.size;
   let travelPay = uniqueDaysWorked * Math.max(0, Number(settings.travelDaily || 0));
