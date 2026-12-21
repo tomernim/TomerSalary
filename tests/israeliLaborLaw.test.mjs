@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateMonthlyHavraa,
   calculatePayroll,
   DEFAULT_SETTINGS,
+  getMinimumWageForSettings,
+  getSecurityHavraaDays,
+  getSecurityMinimumWage,
   ISRAEL_LABOR_LAW_2026,
+  SECURITY_SECTOR_LAW_2026,
+  summarizePayrollSubset,
 } from '../src/lib/israeliLaborLaw.js';
 import {
   getIsraeliHolidayInfo,
@@ -20,6 +26,7 @@ import {
 
 const baseSettings = {
   ...DEFAULT_SETTINGS,
+  employmentSector: 'general',
   wageType: 'hourly',
   hourlyRate: 100,
   workweekType: '5_days',
@@ -30,9 +37,15 @@ const baseSettings = {
   shabbatEnd: '20:00',
   travelDaily: 0,
   defaultBreakMinutes: 0,
+  breakPaid: false,
   autoBreakOver6h: false,
   autoDetectHolidays: true,
   enforce8hRestRule: true,
+  securityIncludeHavraa: false,
+  pensionEmployeePct: 6,
+  pensionEmployerPct: 6.5,
+  severancePct: 6,
+  enableKerenHishtalmut: false,
 };
 
 test('1. Standard 5-day weekday 8.6h shift is 100% regular with no overtime', () => {
@@ -526,5 +539,448 @@ test('30. Mixed shifts (default rate + custom rate) compute combined regularBase
   assert.equal(res.netEstimate.pensionBase, 2000);
   assert.equal(res.netEstimate.pensionEmployee, 120); // 6% of 2000
 });
+
+/* ================= NEW: General Israeli Labor Law 2026-2027 Fixes ================= */
+
+test('31. Default settings target Security & Guarding Sector with full statutory defaults', () => {
+  assert.equal(DEFAULT_SETTINGS.employmentSector, 'security');
+  assert.equal(DEFAULT_SETTINGS.securityWeekend36h, true);
+  assert.equal(DEFAULT_SETTINGS.securityIncludeHavraa, true);
+  assert.equal(DEFAULT_SETTINGS.pensionEmployeePct, 7.0);
+  assert.equal(DEFAULT_SETTINGS.pensionEmployerPct, 7.5);
+  assert.equal(DEFAULT_SETTINGS.severancePct, 8.33);
+  assert.equal(DEFAULT_SETTINGS.enableKerenHishtalmut, true);
+  assert.equal(DEFAULT_SETTINGS.breakPaid, true);
+});
+
+test('32. Erev Yom Kippur triggers 6-hour threshold in 5-day week (and 7h cap in 6-day week)', () => {
+  // Sun 2026-09-20 is Erev Yom Kippur: 08:00-16:00 (8h) => 6h @100%, 2h @125% = 850 ₪
+  const res5 = calculatePayroll(
+    [{ id: 'eyk5', date: '2026-09-20', startTime: '08:00', endTime: '16:00', dayType: 'regular' }],
+    { ...baseSettings, workweekType: '5_days', holidayEveHours: 8 },
+  );
+  const s5 = res5.shifts[0];
+  assert.equal(s5.dailyThresholdMin, 360);
+  assert.equal(s5.buckets.regular100.minutes, 360);
+  assert.equal(s5.buckets.ot125.minutes, 120);
+  assert.equal(s5.totalPay, 850);
+
+  // In 6-day workweek, Erev Yom Kippur is capped at 7h even if holidayEveHours=8
+  const res6 = calculatePayroll(
+    [{ id: 'eyk6', date: '2026-09-20', startTime: '08:00', endTime: '16:00', dayType: 'regular' }],
+    { ...baseSettings, workweekType: '6_days', holidayEveHours: 8 },
+  );
+  assert.equal(res6.shifts[0].dailyThresholdMin, 420);
+  assert.equal(res6.shifts[0].buckets.regular100.minutes, 420);
+  assert.equal(res6.shifts[0].buckets.ot125.minutes, 60);
+});
+
+test('33. Section 2(b) Hours of Work and Rest Law: Friday in 5-day workweek is capped at 7 hours', () => {
+  // Fri 2026-12-18 07:00-16:00 (9h, before manual 17:00 Shabbat): 7h @100%, 2h @125% = 950 ₪
+  const res = calculatePayroll(
+    [{ id: 'fri5', date: '2026-12-18', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    { ...baseSettings, workweekType: '5_days', shabbatStart: '17:00' },
+  );
+  const s = res.shifts[0];
+  assert.equal(s.dailyThresholdMin, 420);
+  assert.equal(s.buckets.regular100.minutes, 420);
+  assert.equal(s.buckets.ot125.minutes, 120);
+  assert.equal(s.totalPay, 950);
+  assert.equal(s.tags.some((t) => t.id === 'rest_eve'), true);
+});
+
+test('34. Section 2: 6-day workweek holiday eve is always capped at 7 hours even if holidayEveHours=8', () => {
+  // Wed 2026-04-01 Erev Pesach 07:00-16:00 (9h, before 17:00 holiday): 7h @100%, 2h @125%
+  const res = calculatePayroll(
+    [{ id: 'ep6', date: '2026-04-01', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    { ...baseSettings, workweekType: '6_days', holidayEveHours: 8 },
+  );
+  assert.equal(res.shifts[0].dailyThresholdMin, 420);
+  assert.equal(res.shifts[0].buckets.regular100.minutes, 420);
+  assert.equal(res.shifts[0].buckets.ot125.minutes, 120);
+});
+
+test('35. Public Sector 40-hour workweek (5_days_40h): 8h/day, 40h weekly cap, 173.33 monthly divisor', () => {
+  const shifts = [
+    { id: 'p0', date: '2026-12-13', startTime: '08:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'p1', date: '2026-12-14', startTime: '08:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'p2', date: '2026-12-15', startTime: '08:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'p3', date: '2026-12-16', startTime: '08:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'p4', date: '2026-12-17', startTime: '08:00', endTime: '16:00', dayType: 'regular' }, // 40h completed
+    { id: 'p5', date: '2026-12-18', startTime: '08:00', endTime: '11:00', dayType: 'regular' }, // 3h Friday => 2h @125%, 1h @150%
+  ];
+  const res = calculatePayroll(shifts, { ...baseSettings, workweekType: '5_days_40h' });
+  assert.equal(res.workweekConfig.weeklyCapHours, 40);
+  assert.equal(res.workweekConfig.monthlyHours, 173.33);
+  const fri = res.shifts[5];
+  assert.equal(fri.buckets.regular100.minutes, 0);
+  assert.equal(fri.buckets.ot125.minutes, 120);
+  assert.equal(fri.buckets.ot150.minutes, 60);
+  assert.equal(fri.totalPay, 400);
+});
+
+test('36. Section 22: Consecutive night-shift weeks trigger warning; alternating weeks do not', () => {
+  const consec = calculatePayroll(
+    [
+      { id: 'n1', date: '2026-12-13', startTime: '22:00', endTime: '05:00', dayType: 'regular' }, // Week 1
+      { id: 'n2', date: '2026-12-20', startTime: '22:00', endTime: '05:00', dayType: 'regular' }, // Week 2 (consecutive!)
+    ],
+    baseSettings,
+  );
+  assert.equal(consec.insights.some((i) => i.id.startsWith('consecutive_night_')), true);
+
+  const alternating = calculatePayroll(
+    [
+      { id: 'n1', date: '2026-12-13', startTime: '22:00', endTime: '05:00', dayType: 'regular' }, // Week 1
+      { id: 'n3', date: '2026-12-27', startTime: '22:00', endTime: '05:00', dayType: 'regular' }, // Week 3 (non-consecutive)
+    ],
+    baseSettings,
+  );
+  assert.equal(alternating.insights.some((i) => i.id.startsWith('consecutive_night_')), false);
+});
+
+test('37. Break warnings distinguish manual labor (>6h) vs non-manual labor (>9h in 5-day week)', () => {
+  const shift8h30 = [{ id: 'b1', date: '2026-12-13', startTime: '08:00', endTime: '16:30', dayType: 'regular' }];
+  const nonManual8h30 = calculatePayroll(shift8h30, { ...baseSettings, isManualLabor: false }).shifts[0];
+  const manual8h30 = calculatePayroll(shift8h30, { ...baseSettings, isManualLabor: true }).shifts[0];
+  assert.equal(nonManual8h30.warnings.length, 0);
+  assert.equal(manual8h30.warnings.length, 1);
+
+  const shift9h30 = [{ id: 'b2', date: '2026-12-13', startTime: '08:00', endTime: '17:30', dayType: 'regular' }];
+  const nonManual9h30 = calculatePayroll(shift9h30, { ...baseSettings, isManualLabor: false }).shifts[0];
+  assert.equal(nonManual9h30.warnings.length, 1);
+});
+
+/* ================= NEW: Security & Guarding Sector Extension Orders (2014, 2022, 2026-2027) ================= */
+
+test('38. Security Sector 36h fixed weekend (Kol-Zchut Ex 1): Summer Friday 12:00-20:00 starts 150%+ at 16:00', () => {
+  // Summer Fri 2027-06-04 (halachic Tel Aviv Shabbat is 19:23, but security 36h window starts 16:00!)
+  // Friday threshold = 7h: 12:00-16:00 (4h @100%), 16:00-19:00 (3h @150%), 19:00-20:00 (1h @175%)
+  const res = calculatePayroll(
+    [{ id: 'sec-fri', date: '2027-06-04', startTime: '12:00', endTime: '20:00', dayType: 'regular' }],
+    {
+      employmentSector: 'security',
+      securityWeekend36h: true,
+      securityIncludeHavraa: false,
+      hourlyRate: 100,
+      shabbatTimeMode: 'auto',
+      city: 'tel_aviv',
+      travelDaily: 0,
+    },
+  );
+  const s = res.shifts[0];
+  assert.equal(s.buckets.regular100.minutes, 240); // 4h * 100 = 400
+  assert.equal(s.buckets.rest150.minutes, 180);    // 3h * 150 = 450
+  assert.equal(s.buckets.rest175.minutes, 60);     // 1h * 175 = 175
+  assert.equal(s.totalPay, 1025);
+});
+
+test('39. Security Sector 36h fixed weekend (Kol-Zchut Ex 2): Sat 23:00-Sun 06:00 => 5h @150%, 2h @100% + tour-guard opt-out', () => {
+  const shift = [{ id: 'sec-sat', date: '2026-12-19', startTime: '23:00', endTime: '06:00', dayType: 'regular' }];
+  const sec36 = calculatePayroll(shift, {
+    employmentSector: 'security',
+    securityWeekend36h: true,
+    securityIncludeHavraa: false,
+    hourlyRate: 100,
+    travelDaily: 0,
+  }).shifts[0];
+  assert.equal(sec36.isNightShift, true);
+  assert.equal(sec36.buckets.rest150.minutes, 300);    // 23:00-04:00 = 5h @150%
+  assert.equal(sec36.buckets.regular100.minutes, 120); // 04:00-06:00 = 2h @100%
+  assert.equal(sec36.totalPay, 950);
+
+  // Tour/delegation guard exception (securityWeekend36h: false) follows halachic Shabbat (exited ~17:19) => 0 rest min
+  const tourGuard = calculatePayroll(shift, {
+    employmentSector: 'security',
+    securityWeekend36h: false,
+    securityIncludeHavraa: false,
+    hourlyRate: 100,
+    shabbatTimeMode: 'auto',
+    city: 'tel_aviv',
+    travelDaily: 0,
+  }).shifts[0];
+  assert.equal(tourGuard.buckets.rest150.minutes, 0);
+  assert.equal(tourGuard.buckets.regular100.minutes, 420);
+
+  // Non-Jewish Friday rest day in security 36h mode: Thu 16:00 -> Sat 04:00
+  const friRest = calculatePayroll(
+    [{ id: 'sec-thu', date: '2026-12-17', startTime: '14:00', endTime: '20:00', dayType: 'regular' }],
+    {
+      employmentSector: 'security',
+      securityWeekend36h: true,
+      restDay: 'friday',
+      securityIncludeHavraa: false,
+      hourlyRate: 100,
+      travelDaily: 0,
+    },
+  ).shifts[0];
+  assert.equal(friRest.buckets.regular100.minutes, 120); // 14:00-16:00
+  assert.equal(friRest.buckets.rest150.minutes, 240);    // 16:00-20:00
+});
+
+test('40. Security Sector Minimum Wages (2026 vs Jan 2027 vs Apr 2027) across all 7 roles + date-aware alert', () => {
+  // 2026 (01.04.2026 - 31.12.2026)
+  assert.equal(getSecurityMinimumWage('guard', '2026-12-21').hourly, 39.11);
+  assert.equal(getSecurityMinimumWage('guard', '2026-12-21').monthly, 7118.85);
+  assert.equal(getSecurityMinimumWage('supervisor', '2026-12-21').hourly, 39.16);
+  assert.equal(getSecurityMinimumWage('supervisor', '2026-12-21').monthly, 7126.85);
+  assert.equal(getSecurityMinimumWage('inspector_4d', '2026-12-21').hourly, 39.16);
+  assert.equal(getSecurityMinimumWage('basic_6d', '2026-12-21').hourly, 40.71);
+  assert.equal(getSecurityMinimumWage('advanced_b_8d', '2026-12-21').hourly, 46.02);
+  assert.equal(getSecurityMinimumWage('advanced_a_15d', '2026-12-21').hourly, 49.56);
+  assert.equal(getSecurityMinimumWage('senior_20d', '2026-12-21').hourly, 56.64);
+
+  // 01.01.2027 step-up (+750 guard, +850 supervisor)
+  assert.equal(getSecurityMinimumWage('guard', '2027-01-01').hourly, 39.53);
+  assert.equal(getSecurityMinimumWage('guard', '2027-01-01').monthly, 7193.85);
+  assert.equal(getSecurityMinimumWage('supervisor', '2027-01-01').hourly, 40.08);
+  assert.equal(getSecurityMinimumWage('supervisor', '2027-01-01').monthly, 7293.85);
+  assert.equal(getSecurityMinimumWage('inspector_4d', '2027-01-01').hourly, 39.53);
+  assert.equal(getSecurityMinimumWage('basic_6d', '2027-01-01').hourly, 40.71);
+
+  // 01.04.2027 step-up (+800 guard, +900 supervisor)
+  assert.equal(getSecurityMinimumWage('guard', '2027-04-01').hourly, 39.8);
+  assert.equal(getSecurityMinimumWage('supervisor', '2027-04-01').hourly, 40.35);
+
+  // Date-aware min_wage alert: 39.30 ₪/h is ABOVE Dec 2026 guard min (39.11), BELOW Jan 2027 guard min (39.53)!
+  const dec2026 = calculatePayroll(
+    [{ id: 'w1', date: '2026-12-20', startTime: '07:00', endTime: '15:00', dayType: 'regular' }],
+    { employmentSector: 'security', securityRole: 'guard', hourlyRate: 39.3 },
+  );
+  assert.equal(dec2026.insights.some((i) => i.id === 'min_wage'), false);
+
+  const jan2027 = calculatePayroll(
+    [{ id: 'w2', date: '2027-01-05', startTime: '07:00', endTime: '15:00', dayType: 'regular' }],
+    { employmentSector: 'security', securityRole: 'guard', hourlyRate: 39.3 },
+  );
+  assert.equal(jan2027.insights.some((i) => i.id === 'min_wage'), true);
+});
+
+test('41. Security Monthly Havraa (511.60 ₪/day) & Mandatory KH exact Kol-Zchut 100h example', () => {
+  // Seniority days table (Section 11, 2014 Order)
+  assert.equal(getSecurityHavraaDays(1), 7);
+  assert.equal(getSecurityHavraaDays(4), 9);
+  assert.equal(getSecurityHavraaDays(11), 10);
+  assert.equal(getSecurityHavraaDays(16), 11);
+  assert.equal(getSecurityHavraaDays(20), 12);
+  assert.equal(getSecurityHavraaDays(25), 13);
+
+  // Exact Kol-Zchut published example: 100 regular hours in Year 1
+  const h100 = calculateMonthlyHavraa({
+    totalRegularMinutes: 100 * 60,
+    shiftCount: 13,
+    settings: { employmentSector: 'security', securityIncludeHavraa: true, securitySeniorityYears: 1 },
+  });
+  assert.equal(h100.havraaPay, 163.97);
+
+  // KH on 100h (Section 7 of 2022 Order): 100 * 35.40 = 3540 + 163.97 = 3703.97 -> emp 92.60, er 277.80
+  const net100 = calculateIsraeliNetSalary({
+    grossTotal: 4074.97,
+    workPay: 3911,
+    regularBasePay: 3911,
+    weekdayRegularPay: 3911,
+    otAndRestPay: 0,
+    travelPay: 0,
+    havraaPay: 163.97,
+    totalRegularMinutes: 100 * 60,
+    settings: { employmentSector: 'security', enableKerenHishtalmut: true, securityKhBaseMode: 'min_wage' },
+  });
+  assert.equal(net100.khBase, 3703.97);
+  assert.equal(net100.khEmployee, 92.6);
+  assert.equal(net100.employerKH, 277.8);
+
+  // Full-time 182h Year 1 => 298.43 ₪ havraa, KH base = 6443.85 + 298.43 = 6742.28 ₪
+  const h182 = calculateMonthlyHavraa({
+    totalRegularMinutes: 182 * 60,
+    shiftCount: 22,
+    settings: { employmentSector: 'security', securityIncludeHavraa: true, securitySeniorityYears: 1 },
+  });
+  assert.equal(h182.havraaPay, 298.43);
+
+  const net182 = calculateIsraeliNetSalary({
+    grossTotal: 7417.28,
+    workPay: 7118.85,
+    regularBasePay: 7118.85,
+    weekdayRegularPay: 7118.85,
+    otAndRestPay: 0,
+    travelPay: 0,
+    havraaPay: 298.43,
+    totalRegularMinutes: 182 * 60,
+    settings: { employmentSector: 'security', enableKerenHishtalmut: true, securityKhBaseMode: 'min_wage' },
+  });
+  assert.equal(net182.khBase, 6742.28);
+});
+
+test('42. Security Sector Enhanced Pension & Severance Split (7%/7.5%/8.33%+6% + 5% travel)', () => {
+  // Base weekday 5,000 + OT/Rest 2,000 = 7,000 workPay; Havraa 200; Travel 400 -> grossTotal 7,600
+  const net = calculateIsraeliNetSalary({
+    grossTotal: 7600,
+    workPay: 7000,
+    regularBasePay: 5000,
+    weekdayRegularPay: 5000,
+    otAndRestPay: 2000,
+    travelPay: 400,
+    havraaPay: 200,
+    totalRegularMinutes: 120 * 60,
+    settings: {
+      employmentSector: 'security',
+      enablePension: true,
+      pensionEmployeePct: 7.0,
+      pensionEmployerPct: 7.5,
+      severancePct: 8.33,
+      enableKerenHishtalmut: true,
+      securityKhBaseMode: 'min_wage',
+    },
+  });
+  // Employee pension: 7% of (7000+200) = 504 + 5% of 400 = 20 => 524.00
+  assert.equal(net.pensionTravelEmployee, 20);
+  assert.equal(net.pensionEmployee, 524);
+  // Employer pension: 7.5% of 7200 = 540 + 5% of 400 = 20 => 560.00
+  assert.equal(net.employerPensionTravel, 20);
+  assert.equal(net.employerPension, 560);
+  // Employer severance: 8.33% of (5000+200) = 433.16 + 6% of 2000 = 120 => 553.16
+  assert.equal(net.employerSeverance, 553.16);
+});
+
+test('43. Security Sector Routine Overtime Permit: 4h daily OT, 37h/week, 74h in 4 consecutive weeks', () => {
+  const secSettings = {
+    employmentSector: 'security',
+    securityIncludeHavraa: false,
+    hourlyRate: 45,
+    travelDaily: 0,
+  };
+
+  // 12h regular weekday (8.6h reg + 3.4h OT <= 4h OT) => NO daily OT warning in security!
+  const sh12 = calculatePayroll(
+    [{ id: 's12', date: '2026-12-13', startTime: '07:00', endTime: '19:00', dayType: 'regular' }],
+    secSettings,
+  );
+  assert.equal(sh12.shifts[0].overSecurityDailyLimit, false);
+  assert.equal(sh12.insights.some((i) => i.id === 'security_daily_ot'), false);
+
+  // 13h regular weekday (8.6h reg + 4.4h OT > 4h OT) => triggers security_daily_ot warning!
+  const sh13 = calculatePayroll(
+    [{ id: 's13', date: '2026-12-13', startTime: '07:00', endTime: '20:00', dayType: 'regular' }],
+    secSettings,
+  );
+  assert.equal(sh13.shifts[0].overSecurityDailyLimit, true);
+  assert.equal(sh13.insights.some((i) => i.id === 'security_daily_ot'), true);
+
+  // 4 consecutive weeks with 6 x 10.6h (each week has 42h reg + ~21.6h OT <= 37h weekly, but 4-week total ~86.4h > 74h!)
+  const fourWeekShifts = [];
+  const weekStarts = ['2026-11-01', '2026-11-08', '2026-11-15', '2026-11-22'];
+  for (const ws of weekStarts) {
+    const baseDay = Number(ws.slice(8, 10));
+    for (let d = 0; d < 6; d++) {
+      const dd = String(baseDay + d).padStart(2, '0');
+      fourWeekShifts.push({
+        id: `fw-${ws}-${d}`,
+        date: `2026-11-${dd}`,
+        startTime: '07:00',
+        endTime: '17:36', // 10.6h/day -> ~21.6h OT per week, 86.4h OT in 4 weeks
+        dayType: 'regular',
+      });
+    }
+  }
+  const fourWeekRes = calculatePayroll(fourWeekShifts, secSettings);
+  // Under 37h/week so NO weekly_ot warning in security!
+  assert.equal(fourWeekRes.insights.some((i) => i.id.startsWith('weekly_ot_')), false);
+  // Over 74h in 4 consecutive weeks => triggers security_4week_ot_ warning!
+  assert.equal(fourWeekRes.insights.some((i) => i.id.startsWith('security_4week_ot_')), true);
+});
+
+test('44. Security Sector unpaid break triggers legal warning; paid break stays full pay with no unpaid-break warning', () => {
+  const unpaid = calculatePayroll(
+    [{ id: 'ub', date: '2026-12-13', startTime: '07:00', endTime: '15:00', breakMinutes: 30, breakPaid: false, dayType: 'regular' }],
+    { employmentSector: 'security', hourlyRate: 45, travelDaily: 0 },
+  );
+  assert.equal(unpaid.shifts[0].unpaidBreakMin, 30);
+  assert.equal(unpaid.insights.some((i) => i.id === 'security_unpaid_break'), true);
+
+  const paid = calculatePayroll(
+    [{ id: 'pb', date: '2026-12-13', startTime: '07:00', endTime: '15:00', breakMinutes: 30, breakPaid: true, dayType: 'regular' }],
+    { employmentSector: 'security', hourlyRate: 45, travelDaily: 0 },
+  );
+  assert.equal(paid.shifts[0].unpaidBreakMin, 0);
+  assert.equal(paid.shifts[0].netMinutes, 480);
+  assert.equal(paid.insights.some((i) => i.id === 'security_unpaid_break'), false);
+});
+
+test('45. Uncapped Keren Hishtalmut above 15,712 ₪ adds employer excess taxable benefit (זקיפת שווי)', () => {
+  const capped = calculateIsraeliNetSalary({
+    grossTotal: 20000,
+    workPay: 20000,
+    regularBasePay: 20000,
+    settings: {
+      employmentSector: 'general',
+      enablePension: false,
+      enableKerenHishtalmut: true,
+      khEmployeePct: 2.5,
+      khEmployerPct: 7.5,
+      khCapToExempt: true,
+    },
+  });
+  assert.equal(capped.khTaxableBenefit, 0);
+  assert.equal(capped.taxableGross, 20000);
+
+  const uncapped = calculateIsraeliNetSalary({
+    grossTotal: 20000,
+    workPay: 20000,
+    regularBasePay: 20000,
+    settings: {
+      employmentSector: 'general',
+      enablePension: false,
+      enableKerenHishtalmut: true,
+      khEmployeePct: 2.5,
+      khEmployerPct: 7.5,
+      khCapToExempt: false,
+    },
+  });
+  // Employer KH: 7.5% of 20000 = 1500; exempt max: 7.5% of 15712 = 1178.40 -> taxable benefit = 321.60
+  assert.equal(uncapped.employerKH, 1500);
+  assert.equal(uncapped.khTaxableBenefit, 321.6);
+  assert.equal(uncapped.taxableGross, 20321.6);
+  assert.ok(uncapped.incomeTax > capped.incomeTax);
+  assert.ok(uncapped.nationalInsurance > capped.nationalInsurance);
+});
+
+test('46. summarizePayrollSubset matches calculatePayroll totals & scopes min-wage check by reference month', () => {
+  const shifts = [
+    { id: 'dec1', date: '2026-12-20', startTime: '07:00', endTime: '15:00', dayType: 'regular' },
+    { id: 'jan1', date: '2027-01-05', startTime: '07:00', endTime: '15:00', dayType: 'regular' },
+  ];
+  const secSettings = { employmentSector: 'security', securityRole: 'guard', hourlyRate: 39.3, travelDaily: 22.6 };
+  const all = calculatePayroll(shifts, secSettings);
+
+  const decShifts = all.shifts.filter((s) => s.date.startsWith('2026-12-'));
+  const decSummary = summarizePayrollSubset({
+    calculatedShifts: decShifts,
+    weeks: all.weeks.filter((w) => decShifts.some((s) => s.weekKey === w.weekKey)),
+    weeklyInsights: all.weeklyInsights,
+    settings: all.settings,
+    baseHourlyRate: all.baseHourlyRate,
+    referenceYmd: '2026-12-01',
+  });
+  assert.equal(decSummary.activeMinWage.hourly, 39.11);
+  assert.equal(decSummary.insights.some((i) => i.id === 'min_wage'), false);
+  assert.ok(decSummary.totals.havraaPay > 0);
+  assert.equal(
+    decSummary.totals.grandTotalPay,
+    Math.round((decSummary.totals.workPay + decSummary.totals.travelPay + decSummary.totals.havraaPay) * 100) / 100,
+  );
+
+  const janShifts = all.shifts.filter((s) => s.date.startsWith('2027-01-'));
+  const janSummary = summarizePayrollSubset({
+    calculatedShifts: janShifts,
+    weeks: all.weeks.filter((w) => janShifts.some((s) => s.weekKey === w.weekKey)),
+    weeklyInsights: all.weeklyInsights,
+    settings: all.settings,
+    baseHourlyRate: all.baseHourlyRate,
+    referenceYmd: '2027-01-01',
+  });
+  assert.equal(janSummary.activeMinWage.hourly, 39.53);
+  assert.equal(janSummary.insights.some((i) => i.id === 'min_wage'), true);
+});
+
 
 

@@ -2158,6 +2158,126 @@ button {
 }
 
 /* ==========================================================================
+   Security & Sector Extensions (Tables, Full-Width Settings Card, Warnings)
+   ========================================================================== */
+
+.settings-card-full {
+  grid-column: 1 / -1;
+}
+
+.sector-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-size: 0.8rem;
+  font-weight: 800;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+  transition: transform var(--md-duration-fast) var(--md-motion-bouncy), filter var(--md-duration-fast);
+}
+
+.sector-pill:hover {
+  transform: translateY(-1px);
+  filter: brightness(0.97);
+}
+
+.sector-pill .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.law-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 18px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  background: var(--md-surface-lowest);
+}
+
+.law-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+  text-align: right;
+  min-width: 600px;
+}
+
+.law-table th {
+  background: var(--md-surface-container);
+  color: var(--md-on-surface);
+  font-weight: 800;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--md-outline-variant);
+  white-space: nowrap;
+}
+
+.law-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--md-outline-variant) 40%, transparent);
+  color: var(--md-on-surface);
+  vertical-align: middle;
+}
+
+.law-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.law-table tbody tr.is-active-role {
+  background: color-mix(in srgb, var(--md-primary-container) 55%, transparent);
+}
+
+.law-table tbody tr.is-active-role td:first-child {
+  font-weight: 800;
+  color: var(--md-on-primary-container);
+}
+
+.shift-warnings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.shift-warning-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--md-error-container) 65%, transparent);
+  color: var(--md-on-error-container);
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.shift-warning-note .icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.security-sync-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--md-tertiary-container) 55%, transparent);
+  color: var(--md-on-tertiary-container);
+  font-size: 0.83rem;
+  font-weight: 600;
+  margin-top: 12px;
+}
+
+/* ==========================================================================
    Animations
    ========================================================================== */
 
