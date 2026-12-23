@@ -35,6 +35,12 @@ import {
 import {
   ISRAEL_TAX_2026,
 } from './lib/israeliNetSalary.js';
+import {
+  PREFERRED_SERVICE_TYPES,
+  PREFERRED_WORK_2026,
+  PREFERRED_WORK_INDUSTRIES,
+  calculatePreferredWorkProgress,
+} from './lib/preferredWorkGrant.js';
 import { ICONS, M3_SHAPES } from './lib/icons.js';
 import { createSampleShiftsForMonth } from './lib/sampleData.js';
 import {
@@ -187,6 +193,35 @@ function getFilteredPayroll() {
   };
 }
 
+function formatYMDDisplay(ymd) {
+  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(String(ymd))) return '—';
+  const [y, m, d] = String(ymd).split('-');
+  return `${d}.${m}.${y}`;
+}
+
+function formatHebrewMonthKey(monthKey) {
+  const [yr, mo] = String(monthKey || '').split('-').map(Number);
+  if (!yr || !mo || mo < 1 || mo > 12) return String(monthKey || '');
+  return `${HEBREW_MONTHS[mo - 1]} ${yr}`;
+}
+
+function getPreferredStatusTone(overallStatus) {
+  if (overallStatus === 'eligible_full' || overallStatus === 'eligible_partial') return 'primary';
+  if (overallStatus === 'in_progress') return 'secondary';
+  if (overallStatus === 'warning' || overallStatus === 'needs_setup') return 'tertiary';
+  return 'error';
+}
+
+function getPreferredWorkSummary() {
+  const d = new Date();
+  const todayYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return calculatePreferredWorkProgress({
+    shifts: state.shifts,
+    settings: normalizeSettings(state.settings),
+    todayYmd,
+  });
+}
+
 function filterShiftList(calculatedShifts) {
   const list = [...calculatedShifts].sort((a, b) => b.startAbs - a.startAbs);
   if (state.filter === 'overtime') return list.filter((s) => s.otMinutes > 0);
@@ -265,6 +300,7 @@ async function saveShift(shiftObj) {
       Number.isFinite(customRateNum) && customRateNum > 0
         ? Math.round(customRateNum * 100) / 100
         : null,
+    preferredWorkEligible: shiftObj.preferredWorkEligible !== false,
     note: String(shiftObj.note || '').trim(),
   };
 
@@ -589,6 +625,7 @@ function openShiftModal(existing = null) {
           ...existing,
           useCustomRate: Boolean(existingCustomRate),
           customHourlyRate: existingCustomRate,
+          preferredWorkEligible: existing.preferredWorkEligible !== false,
         }
       : {
           id: null,
@@ -600,6 +637,7 @@ function openShiftModal(existing = null) {
           dayType: 'regular',
           useCustomRate: false,
           customHourlyRate: '',
+          preferredWorkEligible: true,
           note: '',
         },
   };
@@ -621,6 +659,7 @@ function openAuthModal(mode = null) {
 function renderNavigationRail() {
   const navItems = [
     { id: 'dashboard', label: 'משמרות', icon: ICONS.dashboard },
+    { id: 'preferred', label: 'מועדפת', icon: ICONS.award },
     { id: 'settings', label: 'הגדרות', icon: ICONS.tune },
     { id: 'law', label: 'חוקי עבודה', icon: ICONS.gavel },
   ];
@@ -678,6 +717,10 @@ function renderTopBar() {
         ? 'מצב ענף השמירה והאבטחה (2026–2027) · שבת 36ש׳, פנסיה מוגדלת, קה"ש, הבראה ו-9 ימי חג'
         : 'חישוב מלא לפי חוקי העבודה, מדרגות המס (2026–2027) ו-9 ימי החג הממלכתיים בישראל',
     },
+    preferred: {
+      title: 'מד התקדמות · מענק עבודה מועדפת (2026)',
+      sub: 'מעקב אוטומטי מהמשמרות לפי סעיף 174 לחוק הביטוח הלאומי · 150 ימים ו-6 חודשים מלאים · עד 11,461 ₪',
+    },
     settings: {
       title: 'הגדרות ענף, שכר, מסים וחגים',
       sub: 'בחר ענף (שמירה ואבטחה / כללי), דרגת הכשרה, שבוע עבודה, הבראה, פנסיה ונקודות זיכוי',
@@ -687,7 +730,7 @@ function renderTopBar() {
       sub: 'טבלאות שכר מינימום באבטחה (2026–2027), צווי הרחבה, לוח 9 ימי החג ומדרגות המס',
     },
   };
-  const info = titles[state.tab];
+  const info = titles[state.tab] || titles.dashboard;
 
   let authChipHtml;
   if (state.user) {
@@ -917,6 +960,9 @@ function renderDashboardView() {
 
     <!-- Net Salary Payslip Simulation Card (2026-2027) -->
     ${renderNetPayslipCard(t, net, payroll.havraa, s)}
+
+    <!-- Preferred Work Grant Compact Tracker (2026) -->
+    ${s.preferredWorkEnabled !== false ? renderPreferredDashboardCard(getPreferredWorkSummary()) : ''}
 
     <!-- Breakdown & Weekly Cap Chart -->
     <section class="section-grid" aria-label="פירוט מדרגות שכר ושבועות">
@@ -1179,6 +1225,549 @@ function renderNetPayslipCard(totals, net, havraa, s = normalizeSettings(state.s
   `;
 }
 
+function renderPreferredDashboardCard(pw) {
+  const statusTone = getPreferredStatusTone(pw.overallStatus);
+  const agriDaysMarkPct = ((pw.targetDaysAgriculture / pw.targetDays) * 100).toFixed(2);
+  const agriMonthsMarkPct = ((pw.targetMonthsAgriculture / pw.targetMonths) * 100).toFixed(2);
+
+  const deadlineNote = pw.completionDeadline
+    ? pw.isCompletionWindowExpired
+      ? `חלון 24 ח׳ הסתיים ב-<bdi class="ltr-inline">${formatYMDDisplay(pw.completionDeadline)}</bdi>`
+      : `יעד 24 ח׳${pw.miluimDays > 0 ? ` (+${pw.miluimDays} מיל׳)` : ''}: <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.completionDeadline)}</bdi></strong>`
+    : 'הזן תאריך שחרור למעקב מועדים';
+
+  return `
+    <section class="pw-dashboard-card" aria-label="מד התקדמות למענק עבודה מועדפת" id="pw-dashboard-card">
+      <div class="card-header" style="margin-bottom:4px">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <span class="rail-pill" style="width:40px;height:40px;background:var(--md-primary-container);color:var(--md-on-primary-container);flex-shrink:0">
+            <span class="icon">${ICONS.award}</span>
+          </span>
+          <div style="min-width:0">
+            <h2>מד התקדמות · מענק עבודה מועדפת (2026)</h2>
+            <div class="card-subtitle">
+              ${escapeHtml(pw.industryInfo.shortName)}${pw.isClerical ? ' · פקידות (לא מוכר)' : ''}${pw.apply5To6 ? ' · כלל שבוע 5→6 פעיל' : ''} · אומדן מענק: <strong>${formatCurrencyILS(pw.estimatedFullGrant)}</strong>
+            </div>
+          </div>
+        </div>
+        <span class="tag-pill ${statusTone}">${escapeHtml(pw.statusLabel)}</span>
+      </div>
+
+      <div class="pw-dash-bars tabular">
+        <div class="pw-bar-box">
+          <div class="pw-bar-head">
+            <span>ימי עבודה מלאים מוכרים</span>
+            <span><strong>${pw.totalCreditedDays}</strong> / ${pw.targetDays} (${pw.daysProgressPct}%)</span>
+          </div>
+          <div class="pw-bar-track" role="progressbar" aria-valuenow="${pw.daysProgressPct}" aria-valuemin="0" aria-valuemax="100" aria-label="התקדמות ימי עבודה מועדפת">
+            <div class="pw-bar-fill" style="width:${pw.daysProgressPct}%"></div>
+            ${
+              pw.supportsAgriculturePartial
+                ? `<div class="pw-bar-milestone" style="inset-inline-start:${agriDaysMarkPct}%" title="מענק חלקי בחקלאות: 100 ימים (${formatCurrencyILS(pw.estimatedAgricultureGrant)})"></div>`
+                : ''
+            }
+          </div>
+        </div>
+
+        <div class="pw-bar-box">
+          <div class="pw-bar-head">
+            <span>חודשים מלאים (תנאי מצטבר)</span>
+            <span><strong>${pw.totalFullMonths.toFixed(1)}</strong> / ${pw.targetMonths} ח׳ (${pw.monthsProgressPct}%)</span>
+          </div>
+          <div class="pw-bar-track" role="progressbar" aria-valuenow="${pw.monthsProgressPct}" aria-valuemin="0" aria-valuemax="100" aria-label="התקדמות חודשי עבודה מועדפת">
+            <div class="pw-bar-fill tone-secondary" style="width:${pw.monthsProgressPct}%"></div>
+            ${
+              pw.supportsAgriculturePartial
+                ? `<div class="pw-bar-milestone" style="inset-inline-start:${agriMonthsMarkPct}%" title="מענק חלקי בחקלאות: 4 חודשים"></div>`
+                : ''
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="pw-dash-foot tabular">
+        <div style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center">
+          <span>שווי נצבר: <strong>${formatCurrencyILS(pw.accruedValueILS)}</strong></span>
+          <span>נותרו: <strong>${pw.remainingDaysFull} ימים</strong> ו-<strong>${pw.remainingMonthsFull.toFixed(1)} ח׳</strong></span>
+          <span>${deadlineNote}</span>
+        </div>
+        <button class="m3-btn m3-btn-tonal m3-btn-sm" data-action="set-tab" data-tab="preferred">
+          <span class="icon">${ICONS.award}</span>
+          <span>לפרטים, תנאים והגדרות מועדפת</span>
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderPreferredWorkView() {
+  const pw = getPreferredWorkSummary();
+  const s = pw.settings;
+  const statusTone = getPreferredStatusTone(pw.overallStatus);
+  const ringRadius = 58;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - pw.overallProgressPct / 100);
+  const agriDaysMarkPct = ((pw.targetDaysAgriculture / pw.targetDays) * 100).toFixed(2);
+  const agriMonthsMarkPct = ((pw.targetMonthsAgriculture / pw.targetMonths) * 100).toFixed(2);
+
+  const criterionDotSymbol = {
+    pass: '✓',
+    progress: '…',
+    warning: '!',
+    fail: '✕',
+    pending: '•',
+  };
+
+  const criterionTagTone = {
+    pass: 'primary',
+    progress: 'secondary',
+    warning: 'tertiary',
+    fail: 'error',
+    pending: 'neutral',
+  };
+
+  const formatCountdown = (daysDiff, futurePrefix = 'נותרו') => {
+    if (daysDiff === null) return 'הזן תאריך שחרור';
+    if (daysDiff > 0) return `${futurePrefix} ${daysDiff} ימים`;
+    if (daysDiff === 0) return 'חל היום!';
+    return `חלף לפני ${Math.abs(daysDiff)} ימים`;
+  };
+
+  const totalLoggedNetHours = pw.monthlyBreakdown.reduce((acc, m) => acc + m.totalNetHours, 0);
+
+  return `
+    <!-- Expressive Hero Ring & Dual Progress Card -->
+    <section class="pw-hero-card" aria-label="סיכום התקדמות למענק עבודה מועדפת" id="pw-hero-card">
+      <div class="hero-shape-decor">${M3_SHAPES.softBurst}</div>
+
+      <div class="pw-hero-grid">
+        <div class="pw-ring-wrap" role="img" aria-label="התקדמות כוללת למענק: ${pw.overallProgressPct} אחוזים">
+          <svg class="pw-ring-svg" viewBox="0 0 144 144">
+            <circle class="pw-ring-bg" cx="72" cy="72" r="${ringRadius}"></circle>
+            <circle
+              class="pw-ring-fill"
+              cx="72"
+              cy="72"
+              r="${ringRadius}"
+              stroke-dasharray="${ringCircumference.toFixed(2)}"
+              stroke-dashoffset="${ringOffset.toFixed(2)}"
+            ></circle>
+          </svg>
+          <div class="pw-ring-center tabular">
+            <span class="pw-ring-pct">${Math.round(pw.overallProgressPct)}%</span>
+            <span class="pw-ring-sub">השלמה כוללת</span>
+          </div>
+        </div>
+
+        <div style="min-width:0;width:100%">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+              <span class="tag-pill ${statusTone}">${escapeHtml(pw.statusLabel)}</span>
+              ${
+                pw.supportsAgriculturePartial
+                  ? `<span class="tag-pill secondary">חקלאות: מענק חלקי ב-4 ח׳ / 100 ימים (${formatCurrencyILS(pw.estimatedAgricultureGrant)})</span>`
+                  : ''
+              }
+            </div>
+            <button class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift">
+              <span class="icon">${ICONS.add}</span>
+              <span>הוסף משמרת</span>
+            </button>
+          </div>
+
+          <div class="tabular" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 14px;margin-bottom:12px">
+            <span style="font-size:0.86rem;font-weight:700;opacity:0.84">סכום מענק מלא צפוי (2026):</span>
+            <strong style="font-family:var(--md-font-display);font-size:clamp(1.7rem,3.4vw,2.35rem);font-weight:900;line-height:1">${formatCurrencyILS(pw.estimatedFullGrant)}</strong>
+            ${
+              pw.unemploymentDeductionILS > 0
+                ? `<span style="font-size:0.8rem;font-weight:700;opacity:0.82">(מתוך ${formatCurrencyILS(pw.baseFullGrant)} · קוזזו ${formatCurrencyILS(pw.unemploymentDeductionILS)} בגין ${pw.unemploymentDays} ימי אבטלה)</span>`
+                : `<span style="font-size:0.8rem;font-weight:600;opacity:0.78">(תעריף ביטוח לאומי מ-01.01.2026 · חייב במס הכנסה)</span>`
+            }
+          </div>
+
+          <div class="pw-dash-bars tabular" style="margin-top:0">
+            <div class="pw-bar-box">
+              <div class="pw-bar-head">
+                <span>1. מכסת ימים (${pw.loggedActualFullDays} בפועל${pw.fiveToSixBonusDays > 0 ? ` + ${pw.fiveToSixBonusDays} המרת 5→6` : ''}${pw.priorDays > 0 ? ` + ${pw.priorDays} קודמים` : ''})</span>
+                <span><strong>${pw.totalCreditedDays}</strong> / ${pw.targetDays} (${pw.daysProgressPct}%)</span>
+              </div>
+              <div class="pw-bar-track">
+                <div class="pw-bar-fill" style="width:${pw.daysProgressPct}%"></div>
+                ${
+                  pw.supportsAgriculturePartial
+                    ? `<div class="pw-bar-milestone" style="inset-inline-start:${agriDaysMarkPct}%" title="מענק חלקי בחקלאות: 100 ימים"></div>`
+                    : ''
+                }
+              </div>
+            </div>
+
+            <div class="pw-bar-box">
+              <div class="pw-bar-head">
+                <span>2. משך תקופה (${pw.loggedFullMonths.toFixed(1)} מהיומן${pw.priorMonths > 0 ? ` + ${pw.priorMonths.toFixed(1)} קודמים` : ''})</span>
+                <span><strong>${pw.totalFullMonths.toFixed(1)}</strong> / ${pw.targetMonths} ח׳ (${pw.monthsProgressPct}%)</span>
+              </div>
+              <div class="pw-bar-track">
+                <div class="pw-bar-fill tone-secondary" style="width:${pw.monthsProgressPct}%"></div>
+                ${
+                  pw.supportsAgriculturePartial
+                    ? `<div class="pw-bar-milestone" style="inset-inline-start:${agriMonthsMarkPct}%" title="מענק חלקי בחקלאות: 4 חודשים"></div>`
+                    : ''
+                }
+              </div>
+            </div>
+          </div>
+
+          <div class="pw-hero-stats tabular">
+            <div class="pw-mini-stat">
+              <span>נותרו להשלמת המענק</span>
+              <strong>${pw.remainingDaysFull} ימים · ${pw.remainingMonthsFull.toFixed(1)} ח׳</strong>
+            </div>
+            <div class="pw-mini-stat">
+              <span>שווי נצבר (${pw.valuePerCreditedDay.toFixed(2)} ₪/יום)</span>
+              <strong style="color:var(--md-primary)">${formatCurrencyILS(pw.accruedValueILS)}</strong>
+            </div>
+            <div class="pw-mini-stat">
+              <span>סיום משוער (${pw.avgCreditedDaysPerMonth > 0 ? `~${pw.avgCreditedDaysPerMonth} י׳/ח׳` : 'ללא קצב'})</span>
+              <strong>${pw.projectedCompletionDate ? `<bdi class="ltr-inline">${formatYMDDisplay(pw.projectedCompletionDate)}</bdi>` : 'הזן משמרות'}</strong>
+            </div>
+            <div class="pw-mini-stat">
+              <span>מועד גג 24 ח׳${pw.miluimDays > 0 ? ` (+${pw.miluimDays} מיל׳)` : ''}</span>
+              <strong>${pw.completionDeadline ? `<bdi class="ltr-inline">${formatYMDDisplay(pw.completionDeadline)}</bdi>` : 'הזן שחרור'}</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Smart Context Alerts -->
+    ${
+      pw.alerts.length > 0
+        ? `
+      <section class="insights-stack" aria-label="התראות וטיפים למענק עבודה מועדפת">
+        ${pw.alerts
+          .map(
+            (ins) => `
+          <div class="insight-banner ${ins.severity}">
+            <span class="icon">${ins.severity === 'warning' ? ICONS.warning : ICONS.info}</span>
+            <div>
+              <strong>${escapeHtml(ins.title)}</strong>
+              <span>${escapeHtml(ins.detail)}</span>
+            </div>
+          </div>`,
+          )
+          .join('')}
+      </section>`
+        : ''
+    }
+
+    <!-- Configuration & Live 5-Criterion Checklist -->
+    <section class="section-grid" aria-label="הגדרות ובדיקת תנאי זכאות">
+      <!-- Card A: Personal Eligibility Settings -->
+      <div class="surface-card">
+        <div class="card-header">
+          <div>
+            <h2>נתונים אישיים ותנאי העבודה שלך</h2>
+            <div class="card-subtitle">כל שינוי נשמר אוטומטית (מקומית או ב-Firebase) ומעדכן את מד ההתקדמות</div>
+          </div>
+          <span class="tag-pill ${pw.industryEligible && pw.serviceEligible ? 'primary' : 'error'}">
+            ${pw.industryEligible && pw.serviceEligible ? 'פרופיל זכאי' : 'נדרשת בדיקה'}
+          </span>
+        </div>
+
+        <div class="m3-switch-row">
+          <div>
+            <div class="field-label">הצג מד התקדמות מקוצר בדשבורד הראשי</div>
+            <div class="field-hint">מציג כרטיס התקדמות מהיר מתחת לתלוש הנטו במסך "משמרות"</div>
+          </div>
+          <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredWorkEnabled !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredWorkEnabled" aria-label="הצג מד מועדפת בדשבורד"></button>
+        </div>
+
+        <div class="field-row-2">
+          <div class="field-group">
+            <label class="field-label" for="pw-service-type">סטטוס שירות (זכאות אישית)</label>
+            <select id="pw-service-type" class="m3-select" data-setting-input="preferredServiceType">
+              ${PREFERRED_SERVICE_TYPES.map(
+                (t) => `<option value="${t.id}" ${s.preferredServiceType === t.id ? 'selected' : ''}>${escapeHtml(t.label)}</option>`,
+              ).join('')}
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="pw-discharge-date">תאריך שחרור משירות חובה / לאומי</label>
+            <input id="pw-discharge-date" class="m3-input tabular" type="date" value="${escapeHtml(s.preferredDischargeDate || '')}" data-setting-input="preferredDischargeDate" />
+            <span class="field-hint">משמש לחישוב שנה 1, חלון 24 ח׳ (+מילואים) ודדליין 42 ח׳.</span>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="pw-industry">ענף ואתר העבודה (לפי רשימת ביטוח לאומי)</label>
+          <select id="pw-industry" class="m3-select" data-setting-input="preferredIndustry">
+            ${PREFERRED_WORK_INDUSTRIES.map(
+              (ind) => `<option value="${ind.id}" ${s.preferredIndustry === ind.id ? 'selected' : ''}>${escapeHtml(ind.name)}</option>`,
+            ).join('')}
+          </select>
+          <span class="field-hint">
+            <strong>מוכר:</strong> ${escapeHtml(pw.industryInfo.examples)} · <strong>חריגים:</strong> ${escapeHtml(pw.industryInfo.exclusions)}
+          </span>
+        </div>
+
+        <div class="m3-switch-row">
+          <div>
+            <div class="field-label">האם התפקיד הוא פקידותי / משרדי?</div>
+            <div class="field-hint">עבודת פקידות (קבלה, הנה"ח, מזכירות, מרכזייה) אינה מוכרת כעבודה מועדפת באף ענף</div>
+          </div>
+          <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredIsClerical ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredIsClerical" aria-label="תפקיד פקידותי"></button>
+        </div>
+
+        <div class="m3-switch-row">
+          <div>
+            <div class="field-label">כלל המרת שבוע עבודה 5 ימים = 6 ימים מוכרים</div>
+            <div class="field-hint">${
+              s.workweekType === '6_days'
+                ? 'שבוע העבודה בהגדרות מוגדר כ-6 ימים (ספירה 1:1). החלף ל-5 ימים בהגדרות להפעלת הבונוס.'
+                : 'לפי ביטוח לאומי: עובד במקום של 5 ימים בשבוע שעובד 5 ימים מלאים מקבל זיכוי של 6 ימים (25 שבועות = 150 ימים).'
+            }</div>
+          </div>
+          <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredCount5As6 !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredCount5As6" aria-label="כלל 5 ימים שווים 6"></button>
+        </div>
+
+        ${
+          pw.startedWithinFirstYear === false
+            ? `
+          <div class="m3-switch-row" style="background:color-mix(in srgb, var(--md-tertiary-container) 45%, transparent);padding:10px 12px;border-radius:16px">
+            <div>
+              <div class="field-label">זכאות לדמי אבטלה ביום תחילת העבודה (חובה מעל שנה מהשחרור)</div>
+              <div class="field-hint">סמן פעיל אם צברת 12 חודשי עבודה מתוך 18 לפני תחילת המועדפת (כולל עד 6 ח׳ שירות חובה + מילואים)</div>
+            </div>
+            <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredYear2UnemploymentEligible ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredYear2UnemploymentEligible" aria-label="אימות זכאות לדמי אבטלה בשנה השנייה"></button>
+          </div>`
+            : ''
+        }
+
+        <div class="field-row-2" style="margin-top:8px">
+          <div class="field-group">
+            <label class="field-label" for="pw-miluim-days">ימי מילואים בשנתיים מהשחרור</label>
+            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="730" step="1" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
+            <span class="field-hint">כל יום מילואים מאריך את חלון ה-24 חודשים ביום נוסף.</span>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="pw-unemp-days">ימי דמי אבטלה (11 ח׳ לפני התחלה)</label>
+            <input id="pw-unemp-days" class="m3-input tabular" type="number" min="0" max="138" step="1" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
+            <span class="field-hint">מפחית מהמענק ביחס של ימים / 138 (סעיף 174(ג)).</span>
+          </div>
+        </div>
+
+        <div style="margin-top:8px;padding-top:12px;border-top:1px solid var(--md-outline-variant)">
+          <div class="field-label" style="margin-bottom:8px">צבירה קודמת ממקום עבודה מועדף אחר (לפני השימוש באתר)</div>
+          <div class="field-row-2">
+            <div class="field-group">
+              <label class="field-label" for="pw-prior-days">ימי עבודה מוכרים קודמים</label>
+              <input id="pw-prior-days" class="m3-input tabular" type="number" min="0" max="150" step="1" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="pw-prior-months">חודשים מלאים קודמים</label>
+              <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="6" step="0.1" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
+            </div>
+          </div>
+          <div class="field-group" style="margin-bottom:0">
+            <label class="field-label" for="pw-prior-start">תאריך תחילת עבודה מועדפת קודמת (אופציונלי)</label>
+            <input id="pw-prior-start" class="m3-input tabular" type="date" value="${escapeHtml(s.preferredPriorStartDate || '')}" data-setting-input="preferredPriorStartDate" />
+            <span class="field-hint">אם התחלת עבודה מועדפת קודמת בתוך 12 חודשים מהשחרור — הזן תאריך זה כדי לקבל את הפטור מאכשרת אבטלה.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card B: Live 5 Criteria Checklist + Statutory Deadlines -->
+      <div class="surface-card">
+        <div class="card-header">
+          <div>
+            <h2>בדיקת 5 תנאי הזכאות (סעיף 174)</h2>
+            <div class="card-subtitle">בדיקה חיה מול המשמרות וההגדרות שהוזנו</div>
+          </div>
+          <span class="tag-pill neutral tabular">${pw.criteria.filter((c) => c.status === 'pass').length} / ${pw.criteria.length} הושלמו</span>
+        </div>
+
+        <div class="pw-criteria-list">
+          ${pw.criteria
+            .map(
+              (c) => `
+            <div class="pw-criterion-item">
+              <span class="pw-criterion-dot ${c.status}" aria-hidden="true">${criterionDotSymbol[c.status] || '•'}</span>
+              <div style="min-width:0">
+                <div class="pw-criterion-title">${escapeHtml(c.title)}</div>
+                <div class="pw-criterion-detail">${escapeHtml(c.detail)}</div>
+              </div>
+              <span class="tag-pill ${criterionTagTone[c.status] || 'neutral'} tabular">${escapeHtml(c.summary)}</span>
+            </div>`,
+            )
+            .join('')}
+        </div>
+
+        <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--md-outline-variant)">
+          <h3 style="font-size:0.98rem;font-weight:800;margin-bottom:4px">לוח מועדים סטטוטוריים מהשחרור</h3>
+          <div class="card-subtitle">מחושב אוטומטית מתאריך השחרור ${pw.dischargeDate ? `(<bdi class="ltr-inline">${formatYMDDisplay(pw.dischargeDate)}</bdi>)` : '(טרם הוזן)'}</div>
+
+          <div class="pw-timeline-grid tabular">
+            <div class="pw-timeline-box">
+              <span>תום שנה ראשונה (12 ח׳)</span>
+              <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.year1Deadline)}</bdi></strong>
+              <small>${
+                pw.startedWithinFirstYear === true
+                  ? '✓ התחלת בשנה ה-1 (פטור מאבטלה)'
+                  : formatCountdown(pw.daysUntilYear1Deadline, 'נותרו')
+              }</small>
+            </div>
+            <div class="pw-timeline-box">
+              <span>יעד השלמה (24 ח׳${pw.miluimDays > 0 ? `+${pw.miluimDays}י׳` : ''})</span>
+              <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.completionDeadline)}</bdi></strong>
+              <small>${formatCountdown(pw.daysUntilCompletionDeadline, 'נותרו')}</small>
+            </div>
+            <div class="pw-timeline-box">
+              <span>דדליין הגשת תביעה (42 ח׳)</span>
+              <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.claimDeadline)}</bdi></strong>
+              <small>${formatCountdown(pw.daysUntilClaimDeadline, 'נותרו')}</small>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Monthly Form 1520 Table -->
+    <section class="surface-card" style="margin-bottom:20px" aria-label="פירוט חודשי לטופס אישור מעסיק 1520">
+      <div class="card-header">
+        <div>
+          <h2>פירוט חודשי לאישור מעסיק (טופס בל/1520)</h2>
+          <div class="card-subtitle">
+            ריכוז אוטומטי מכל המשמרות שלך בחלון הזכאות ·
+            ${pw.loggedActualFullDays} ימים מלאים בפועל${pw.fiveToSixBonusDays > 0 ? ` + ${pw.fiveToSixBonusDays} ימי בונוס 5→6` : ''}${
+              pw.partialShortDaysCount > 0 ? ` · ${pw.partialShortDaysCount} ימים קצרים (<7ש׳)` : ''
+            }${pw.excludedOptOutShifts > 0 ? ` · ${pw.excludedOptOutShifts} משמרות שהוחרגו` : ''}
+          </div>
+        </div>
+        <span class="tag-pill primary tabular">${pw.loggedCreditedDays} ימים מהיומן</span>
+      </div>
+
+      ${
+        pw.monthlyBreakdown.length === 0
+          ? `<p class="card-subtitle">טרם נרשמו משמרות בטווח הזכאות. הוסף משמרות בלשונית "משמרות" או הזן צבירה קודמת למעלה כדי לראות כאן את הטבלה החודשית לטופס 1520.</p>`
+          : `
+        <div class="law-table-wrap">
+          <table class="law-table tabular">
+            <thead>
+              <tr>
+                <th>חודש</th>
+                <th>ימים מלאים בפועל</th>
+                <th>בונוס שבוע 5→6</th>
+                <th>סה"כ ימים מוכרים</th>
+                <th>ימים קצרים (&lt;7ש׳)</th>
+                <th>שעות נטו</th>
+                <th>ממוצע ש׳/יום</th>
+                <th>חלק מחודש מלא</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${pw.monthlyBreakdown
+                .map(
+                  (m) => `
+                <tr>
+                  <td><strong>${escapeHtml(formatHebrewMonthKey(m.monthKey))}</strong></td>
+                  <td>${m.actualFullDays}</td>
+                  <td>${m.bonus5To6Days > 0 ? `+${m.bonus5To6Days}` : '0'}</td>
+                  <td><strong>${m.creditedDays}</strong></td>
+                  <td>${m.partialShortDays > 0 ? `<span style="color:var(--md-error)">${m.partialShortDays}</span>` : '0'}</td>
+                  <td>${m.totalNetHours.toFixed(1)} ש׳</td>
+                  <td>${m.avgHoursPerDay.toFixed(1)} ש׳</td>
+                  <td><strong>${m.monthFraction.toFixed(2)}</strong> ח׳</td>
+                </tr>`,
+                )
+                .join('')}
+              <tr style="font-weight:800;background:var(--md-surface-container)">
+                <td>סה"כ מהיומן${pw.priorDays > 0 || pw.priorMonths > 0 ? ' (לפני צבירה קודמת)' : ''}</td>
+                <td>${pw.loggedActualFullDays}</td>
+                <td>${pw.fiveToSixBonusDays > 0 ? `+${pw.fiveToSixBonusDays}` : '0'}</td>
+                <td>${pw.loggedCreditedDays}</td>
+                <td>${pw.partialShortDaysCount}</td>
+                <td>${totalLoggedNetHours.toFixed(1)} ש׳</td>
+                <td>—</td>
+                <td>${pw.loggedFullMonths.toFixed(2)} ח׳</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>`
+      }
+    </section>
+
+    <!-- Complete 2026 Preferred Work Legal Guide -->
+    <div class="law-grid">
+      <section class="surface-card">
+        <div class="card-header">
+          <div>
+            <h2>6 הענפים המוכרים וכללי אבטחה ושמירה (2026)</h2>
+            <div class="card-subtitle">לפי רשימת העבודות הנדרשות בביטוח הלאומי</div>
+          </div>
+          <span class="tag-pill primary">אבטחה · 6 אתרים בלבד</span>
+        </div>
+        <ul class="law-list">
+          <li><strong>6 הענפים המוכרים:</strong> (1) אתרי בנייה, (2) מפעלי תעשייה ובתי מלאכה, (3) תחנות דלק, (4) בתי מלון וספינות נוסעים, (5) אתרי גידול חקלאיים ובתי אריזה, (6) טיפול וסיוע אישי לאנשים עם מוגבלות.</li>
+          <li><strong>אבטחה ושמירה — היכן מוכר?</strong> שמירה, אבטחה וניקיון מוכרים <strong>רק</strong> ב-6 סוגי אתרים: אתרי בנייה, מפעלי תעשייה, תחנות דלק, בתי מלון, אתרי גידול חקלאיים ובתי אריזה.</li>
+          <li><strong>אתרי אבטחה שאינם מוכרים:</strong> קניונים, בתי ספר ומוסדות חינוך, בתי חולים, בנקים, משרדים ממשלתיים, שמירה ביישובים חקלאיים (לא אתר גידול), וקצא"א.</li>
+          <li><strong>חברת שמירה (קבלן):</strong> אם אתה מועסק דרך חברת שמירה אך מוצב במלון / מפעל / אתר בנייה — ודא שבטופס <code>בל/1520</code> מצוין במפורש <strong>האתר הפיזי</strong> שבו עבדת.</li>
+          <li><strong>עבודה פקידותית פסולה בכל ענף:</strong> פקידי קבלה, מזכירות, טלפנים, מרכזייה, הנהלת חשבונות ומוקדנים אינם זכאים למענק באף אחד מהענפים.</li>
+        </ul>
+      </section>
+
+      <section class="surface-card">
+        <div class="card-header">
+          <div>
+            <h2>150 ימים ו-6 חודשים מלאים (תנאים מצטברים)</h2>
+            <div class="card-subtitle">כללי ספירת ימים, המרת שבוע 5→6 וימים שלא נספרים</div>
+          </div>
+          <span class="tag-pill secondary">תנאי כפול</span>
+        </div>
+        <ul class="law-list">
+          <li><strong>חובה לעמוד בשני התנאים יחד:</strong> גם <strong>150 ימי עבודה מלאים</strong> וגם <strong>6 חודשים מלאים</strong> (רצופים או לא רצופים; ניתן לשלב בין מעסיקים וענפים). ביטוח לאומי דוחה תביעה של מי שצבר 150 ימים ב-5.5 חודשים בלבד!</li>
+          <li><strong>כלל המרת שבוע 5 ימים = 6 ימים:</strong> במקום עבודה הנהוג בו שבוע בן 5 ימים, כל שבוע של 5 ימי עבודה מלאים נספר כ-<strong>6 ימים</strong> (כלומר 25 שבועות × 5 ימים = 125 ימים בפועל → 150 ימים מוכרים).</li>
+          <li><strong>יום עבודה מלא:</strong> לפי הנהוג בענף (בדרך כלל 8 ש׳ ביום רגיל, 7 ש׳ בלילה/שישי/ערב חג). שעות נוספות (למשל משמרת 12 ש׳) נספרות לכל היותר כיום עבודה 1 בתאריך אחד.</li>
+          <li><strong>ימים שלא נספרים במניין:</strong> ימי חופשה בתשלום, ימי מחלה, ימי חג שלא עבדת בהם, ימי מילואים וימי הודעה מוקדמת — אינם נספרים כימי עבודה.</li>
+        </ul>
+      </section>
+
+      <section class="surface-card">
+        <div class="card-header">
+          <div>
+            <h2>סכומי 2026, מענק חלקי וקיזוז דמי אבטלה</h2>
+            <div class="card-subtitle">סעיף 174(ג)-(ד) לחוק הביטוח הלאומי (עדכון 01.01.2026)</div>
+          </div>
+          <span class="tag-pill tertiary tabular">11,461 ₪</span>
+        </div>
+        <ul class="law-list">
+          <li><strong>מענק מלא (2026):</strong> <strong>${PREFERRED_WORK_2026.FULL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong> (מחושב כ-50% מדמי האבטלה היומיים המזעריים לחייל משוחרר × 138 ימים, ומתעדכן ב-1 בינואר מדי שנה).</li>
+          <li><strong>מענק חלקי בחקלאות ובתי אריזה:</strong> עבודה בלתי מקצועית של לפחות <strong>4 חודשים מלאים ו-100 ימים</strong> מזכה במענק חלקי של <strong>${PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong> (ואם תשלים 6 ח׳ / 150 ימים תקבל את היתרה).</li>
+          <li><strong>מענק חלקי ב"עבודה לא מתאימה":</strong> עבודה שאינה מתאימה למקצועך (בעל תעודת מקצוע), מרוחקת 60+ ק"מ ללא לינה והסעה, או מנוגדת למגבלה רפואית — מזכה במענק יחסי כבר מ-<strong>25 ימים רצופים</strong> (בחודשים 1–21) או <strong>3 חודשים רצופים</strong> (בחודשים 22–24).</li>
+          <li><strong>קיזוז דמי אבטלה (סעיף 174(ג)):</strong> דמי אבטלה ששולמו ב-<strong>11 החודשים שקדמו לתחילת המועדפת</strong> מפחיתים את המענק ביחס של <code>ימי אבטלה / 138</code> (למשל 20 ימי אבטלה → כ-9,800 ₪ במקום 11,461 ₪).</li>
+        </ul>
+      </section>
+
+      <section class="surface-card">
+        <div class="card-header">
+          <div>
+            <h2>מועדים, הגשת תביעה ומס הכנסה</h2>
+            <div class="card-subtitle">טפסים נדרשים וטיפים חשובים לחיסכון במס</div>
+          </div>
+          <span class="tag-pill neutral">טופס בל/1502</span>
+        </div>
+        <ul class="law-list">
+          <li><strong>חלון השנה הראשונה (12 ח׳):</strong> התחלת עבודה מועדפת בתוך שנה מהשחרור פוטרת לחלוטין מבדיקת זכאות לדמי אבטלה. התחלה <strong>אחרי 12 ח׳</strong> מחייבת זכאות לדמי אבטלה ביום ההתחלה (12 ח׳ עבודה מתוך 18, כולל עד 6 ח׳ שירות חובה + מילואים) וצירוף תלושי 18 ח׳.</li>
+          <li><strong>חלון השלמה (24 ח׳ + מילואים):</strong> יש להשלים את 150 הימים ו-6 החודשים בתוך שנתיים מהשחרור — וכל יום מילואים בשנתיים אלו <strong>מאריך את התקופה ביום נוסף</strong>.</li>
+          <li><strong>הגשת התביעה (עד 42 ח׳ מהשחרור):</strong> מגישים מקוון באתר ביטוח לאומי (<code>טופס בל/1502</code>) בצירוף <strong>אישור מעסיק (<code>טופס 1520</code>)</strong> עם פירוט ימי העבודה החודשיים ותעודת שחרור.</li>
+          <li><strong>חשוב מאוד — מס הכנסה:</strong> המענק <strong>חייב במס הכנסה</strong> וביטוח לאומי <strong>אינו מנכה מס במקור</strong>! מומלץ לבצע <strong>תיאום מס</strong> או לנצל את נקודות הזיכוי לחייל משוחרר (2 נק׳ ל-36 ח׳ לשירות מלא; 1 נק׳ ל-12–22 ח׳) כדי להימנע מחוב מס בסוף השנה.</li>
+        </ul>
+      </section>
+    </div>
+  `;
+}
+
 function renderBucketRow(label, bucket, color) {
   const dimmed = bucket.minutes === 0 ? 'style="opacity:0.55"' : '';
   return `
@@ -1215,6 +1804,12 @@ function renderShiftCard(shift) {
         </div>`
       : '';
 
+  const isOptedOutPreferred = shift.preferredWorkEligible === false;
+  const displayTags = [
+    ...(shift.tags || []),
+    ...(isOptedOutPreferred ? [{ label: 'לא נספר למועדפת', tone: 'neutral' }] : []),
+  ];
+
   return `
     <article class="shift-card" data-shift-id="${escapeHtml(shift.id)}">
       <div class="shift-date-badge ${badgeClass}">
@@ -1230,9 +1825,9 @@ function renderShiftCard(shift) {
         </div>
 
         ${
-          shift.tags.length > 0
+          displayTags.length > 0
             ? `<div class="shift-tags">
-                ${shift.tags.map((tag) => `<span class="tag-pill ${tag.tone}">${escapeHtml(tag.label)}</span>`).join('')}
+                ${displayTags.map((tag) => `<span class="tag-pill ${tag.tone}">${escapeHtml(tag.label)}</span>`).join('')}
               </div>`
             : ''
         }
@@ -2250,6 +2845,19 @@ function renderShiftModal(shift) {
           </div>
 
           <div class="field-group">
+            <label class="field-label">ספירה למענק עבודה מועדפת</label>
+            <div class="m3-btn-group" role="group" aria-label="האם לספור משמרת זו למענק עבודה מועדפת">
+              <button type="button" class="m3-btn-group-item ${shift.preferredWorkEligible !== false ? 'active' : ''}" data-action="shift-preferred-eligible" data-val="true">
+                כן — ספור למועדפת
+              </button>
+              <button type="button" class="m3-btn-group-item ${shift.preferredWorkEligible === false ? 'active' : ''}" data-action="shift-preferred-eligible" data-val="false">
+                לא — החרג מהמענק
+              </button>
+            </div>
+            <span class="field-hint">החרג משמרת זו אם אינה באתר מוכר (למשל משמרת בקניון/משרד) או שאינה נספרת כימי עבודה.</span>
+          </div>
+
+          <div class="field-group">
             <label class="field-label" for="shift-note">הערה (אופציונלי)</label>
             <input id="shift-note" class="m3-input" type="text" placeholder="${isSecurity ? 'למשל: עמדת שער ראשי, סיור, מטווח, החלפה...' : 'למשל: משמרת צהריים, כוננות, החלפה...'}" value="${escapeHtml(shift.note || '')}" data-shift-field="note" />
           </div>
@@ -2432,11 +3040,13 @@ function render() {
 
   const root = document.getElementById('app');
   const viewHtml =
-    state.tab === 'settings'
-      ? renderSettingsView()
-      : state.tab === 'law'
-        ? renderLawGuideView()
-        : renderDashboardView();
+    state.tab === 'preferred'
+      ? renderPreferredWorkView()
+      : state.tab === 'settings'
+        ? renderSettingsView()
+        : state.tab === 'law'
+          ? renderLawGuideView()
+          : renderDashboardView();
 
   root.innerHTML = `
     <div class="app-shell">
@@ -2608,6 +3218,13 @@ document.addEventListener('click', async (e) => {
       }
       break;
 
+    case 'shift-preferred-eligible':
+      if (state.modal?.type === 'shift') {
+        state.modal.shift.preferredWorkEligible = target.dataset.val !== 'false';
+        render();
+      }
+      break;
+
     case 'shift-rate-mode':
       if (state.modal?.type === 'shift') {
         const isCustom = target.dataset.val === 'custom';
@@ -2681,7 +3298,8 @@ document.addEventListener('click', async (e) => {
 
     case 'toggle-setting': {
       const key = target.dataset.key;
-      await persistSettings({ [key]: !state.settings[key] });
+      const currentVal = Boolean(normalizeSettings(state.settings)[key]);
+      await persistSettings({ [key]: !currentVal });
       break;
     }
 
@@ -2772,7 +3390,11 @@ document.addEventListener('input', (e) => {
       e.target.type === 'number' ||
       settingKey === 'monthlyHoursDivisor' ||
       settingKey === 'securitySeniorityYears' ||
-      settingKey === 'holidayEveHours';
+      settingKey === 'holidayEveHours' ||
+      settingKey === 'preferredMiluimDays' ||
+      settingKey === 'preferredUnemploymentDays' ||
+      settingKey === 'preferredPriorDays' ||
+      settingKey === 'preferredPriorMonths';
     const val = isNum ? Number(e.target.value || 0) : e.target.value;
     state.settings = { ...state.settings, [settingKey]: val };
     if (state.user) {
@@ -2797,7 +3419,11 @@ document.addEventListener('change', (e) => {
       e.target.type === 'number' ||
       settingKey === 'monthlyHoursDivisor' ||
       settingKey === 'securitySeniorityYears' ||
-      settingKey === 'holidayEveHours';
+      settingKey === 'holidayEveHours' ||
+      settingKey === 'preferredMiluimDays' ||
+      settingKey === 'preferredUnemploymentDays' ||
+      settingKey === 'preferredPriorDays' ||
+      settingKey === 'preferredPriorMonths';
     const val = isNum ? Number(e.target.value || 0) : e.target.value;
     state.settings = { ...state.settings, [settingKey]: val };
     if (state.user) {

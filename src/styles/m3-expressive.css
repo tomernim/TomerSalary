@@ -2278,6 +2278,313 @@ button {
 }
 
 /* ==========================================================================
+   Preferred Work Grant Tracker (מענק עבודה מועדפת / נדרשת)
+   ========================================================================== */
+
+.pw-dashboard-card {
+  background: linear-gradient(
+    135deg,
+    var(--md-surface-lowest) 0%,
+    color-mix(in srgb, var(--md-primary-container) 32%, var(--md-surface-lowest)) 100%
+  );
+  border-radius: var(--md-shape-xl);
+  padding: 20px 22px;
+  margin-bottom: 18px;
+  border: 1px solid color-mix(in srgb, var(--md-primary) 22%, var(--md-outline-variant));
+  box-shadow: var(--md-elev-1);
+}
+
+.pw-dash-bars {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+
+.pw-bar-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pw-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.pw-bar-track {
+  position: relative;
+  height: 11px;
+  border-radius: var(--md-shape-full);
+  background: color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
+  overflow: hidden;
+}
+
+.pw-bar-fill {
+  height: 100%;
+  border-radius: var(--md-shape-full);
+  background: var(--md-primary);
+  transition: width 420ms var(--md-motion-spatial);
+}
+
+.pw-bar-fill.tone-secondary {
+  background: var(--md-tertiary);
+}
+
+.pw-bar-milestone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--md-on-surface);
+  opacity: 0.55;
+}
+
+.pw-dash-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+  font-size: 0.82rem;
+  color: var(--md-on-surface-variant);
+}
+
+.pw-hero-card {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(
+    135deg,
+    var(--md-primary-container) 0%,
+    color-mix(in srgb, var(--md-secondary-container) 70%, var(--md-surface-lowest)) 100%
+  );
+  color: var(--md-on-primary-container);
+  border-radius: var(--md-shape-xl);
+  padding: 24px 26px;
+  margin-bottom: 18px;
+  box-shadow: var(--md-elev-2);
+}
+
+.pw-hero-grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+}
+
+.pw-ring-wrap {
+  position: relative;
+  width: 144px;
+  height: 144px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-ring-svg {
+  width: 144px;
+  height: 144px;
+  transform: rotate(-90deg);
+}
+
+.pw-ring-bg {
+  fill: none;
+  stroke: color-mix(in srgb, var(--md-on-primary-container) 16%, transparent);
+  stroke-width: 12;
+}
+
+.pw-ring-fill {
+  fill: none;
+  stroke: var(--md-primary);
+  stroke-width: 12;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 500ms var(--md-motion-spatial);
+}
+
+.pw-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.pw-ring-pct {
+  font-family: var(--md-font-display);
+  font-size: 1.75rem;
+  font-weight: 900;
+  line-height: 1;
+}
+
+.pw-ring-sub {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.78;
+  margin-top: 4px;
+}
+
+.pw-hero-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.pw-mini-stat {
+  background: color-mix(in srgb, var(--md-surface-lowest) 75%, transparent);
+  color: var(--md-on-surface);
+  border-radius: 16px;
+  padding: 11px 13px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}
+
+.pw-mini-stat span {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--md-on-surface-variant);
+  font-weight: 600;
+}
+
+.pw-mini-stat strong {
+  display: block;
+  font-size: 1.05rem;
+  font-weight: 800;
+  margin-top: 3px;
+}
+
+.pw-criteria-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pw-criterion-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  padding: 13px 15px;
+  border-radius: 18px;
+  background: var(--md-surface-low);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}
+
+.pw-criterion-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 800;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+.pw-criterion-dot.pass {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.pw-criterion-dot.progress {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.pw-criterion-dot.warning {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.pw-criterion-dot.fail {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+
+.pw-criterion-dot.pending {
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface-variant);
+}
+
+.pw-criterion-title {
+  font-weight: 800;
+  font-size: 0.92rem;
+  margin-bottom: 3px;
+}
+
+.pw-criterion-detail {
+  font-size: 0.81rem;
+  color: var(--md-on-surface-variant);
+  line-height: 1.45;
+}
+
+.pw-timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.pw-timeline-box {
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--md-surface-low);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+}
+
+.pw-timeline-box span {
+  display: block;
+  font-size: 0.77rem;
+  color: var(--md-on-surface-variant);
+  font-weight: 700;
+}
+
+.pw-timeline-box strong {
+  display: block;
+  font-size: 1.02rem;
+  font-weight: 800;
+  margin: 4px 0 3px;
+}
+
+.pw-timeline-box small {
+  font-size: 0.75rem;
+  color: var(--md-on-surface-variant);
+}
+
+@media (max-width: 900px) {
+  .pw-hero-grid {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    text-align: center;
+  }
+
+  .pw-hero-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pw-timeline-grid,
+  .pw-dash-bars {
+    grid-template-columns: 1fr;
+  }
+
+  .pw-criterion-item {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
    Animations
    ========================================================================== */
 

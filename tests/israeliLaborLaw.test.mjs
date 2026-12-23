@@ -23,6 +23,12 @@ import {
   ISRAEL_CITIES,
   getSolarZmanimForDate,
 } from '../src/lib/israeliZmanim.js';
+import {
+  addMonthsYMD,
+  calculatePreferredWorkProgress,
+  DEFAULT_PREFERRED_WORK_SETTINGS,
+  PREFERRED_WORK_2026,
+} from '../src/lib/preferredWorkGrant.js';
 
 const baseSettings = {
   ...DEFAULT_SETTINGS,
@@ -981,6 +987,375 @@ test('46. summarizePayrollSubset matches calculatePayroll totals & scopes min-wa
   assert.equal(janSummary.activeMinWage.hourly, 39.53);
   assert.equal(janSummary.insights.some((i) => i.id === 'min_wage'), true);
 });
+
+/* ==========================================================================
+   Preferred / Required Work Grant Engine Tests (מענק עבודה מועדפת — 2026)
+   ========================================================================== */
+
+function generateWeekdayShifts(startYmd, numWeeks, daysPerWeek = 5) {
+  const [y, m, d] = startYmd.split('-').map(Number);
+  const startDayNum = Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+  const out = [];
+  let idx = 0;
+  for (let w = 0; w < numWeeks; w++) {
+    for (let dow = 0; dow < daysPerWeek; dow++) {
+      const dt = new Date((startDayNum + w * 7 + dow) * 86400000);
+      const ymd = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+      out.push({
+        id: `pw-${++idx}`,
+        date: ymd,
+        startTime: '07:00',
+        endTime: '15:00',
+        breakMinutes: 0,
+        breakPaid: true,
+      });
+    }
+  }
+  return out;
+}
+
+test('47. Preferred Work 2026 constants & DEFAULT_SETTINGS integration match official Bituach Leumi rates', () => {
+  assert.equal(PREFERRED_WORK_2026.FULL_GRANT_ILS, 11461);
+  assert.equal(PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS, 7641);
+  assert.equal(PREFERRED_WORK_2026.UNEMPLOYMENT_BENCHMARK_DAYS, 138);
+  assert.equal(PREFERRED_WORK_2026.TARGET_DAYS_FULL, 150);
+  assert.equal(PREFERRED_WORK_2026.TARGET_MONTHS_FULL, 6);
+  assert.equal(PREFERRED_WORK_2026.TARGET_DAYS_AGRICULTURE, 100);
+  assert.equal(PREFERRED_WORK_2026.TARGET_MONTHS_AGRICULTURE, 4);
+  assert.equal(DEFAULT_SETTINGS.preferredWorkEnabled, true);
+  assert.equal(DEFAULT_SETTINGS.preferredCount5As6, true);
+  assert.equal(DEFAULT_SETTINGS.preferredIndustry, DEFAULT_PREFERRED_WORK_SETTINGS.preferredIndustry);
+});
+
+test('48. Preferred Work 5-day workweek conversion rule: 25 full 5-day weeks = 125 actual + 25 bonus = 150 credited days', () => {
+  // 2026-01-04 is Sunday; 25 full weeks of Sun-Thu = 125 actual days -> 150 credited days
+  const shifts25w = generateWeekdayShifts('2026-01-04', 25, 5);
+  const res25 = calculatePreferredWorkProgress({
+    shifts: shifts25w,
+    settings: {
+      ...baseSettings,
+      workweekType: '5_days',
+      preferredServiceType: 'idf',
+      preferredDischargeDate: '2025-11-01',
+      preferredIndustry: 'hotels',
+      preferredCount5As6: true,
+    },
+    todayYmd: '2026-07-01',
+  });
+  assert.equal(res25.loggedActualFullDays, 125);
+  assert.equal(res25.fiveToSixBonusDays, 25);
+  assert.equal(res25.totalCreditedDays, 150);
+  assert.equal(res25.remainingDaysFull, 0);
+  assert.equal(res25.daysProgressPct, 100);
+  assert.equal(res25.startedWithinFirstYear, true);
+  assert.equal(res25.unemploymentRuleStatus, 'exempt');
+
+  // With 26 full weeks (~6 full calendar months Jan-Jun) -> BOTH 150 days AND 6 full months met!
+  const shifts26w = generateWeekdayShifts('2026-01-04', 26, 5);
+  const res26 = calculatePreferredWorkProgress({
+    shifts: shifts26w,
+    settings: {
+      ...baseSettings,
+      workweekType: '5_days',
+      preferredServiceType: 'idf',
+      preferredDischargeDate: '2025-11-01',
+      preferredIndustry: 'hotels',
+      preferredCount5As6: true,
+    },
+    todayYmd: '2026-07-10',
+  });
+  assert.ok(res26.totalCreditedDays >= 150);
+  assert.ok(res26.totalFullMonths >= 6);
+  assert.equal(res26.remainingMonthsFull, 0);
+  assert.equal(res26.overallProgressPct, 100);
+  assert.equal(res26.isEligibleFull, true);
+  assert.equal(res26.overallStatus, 'eligible_full');
+  assert.equal(res26.estimatedFullGrant, 11461);
+});
+
+test('49. Cumulative 6-month rule (Bituach Leumi FAQ): 150 days in ~5.5 months is NOT yet eligible', () => {
+  // Working 6 days/week for 25 weeks starting Jan 4 -> 150 actual days across ~5.6 calendar months (capped at 1.0/month)
+  const shifts = generateWeekdayShifts('2026-01-04', 25, 6);
+  const res = calculatePreferredWorkProgress({
+    shifts,
+    settings: {
+      ...baseSettings,
+      workweekType: '6_days',
+      preferredServiceType: 'idf',
+      preferredDischargeDate: '2025-12-01',
+      preferredIndustry: 'construction',
+    },
+    todayYmd: '2026-06-28',
+  });
+  assert.equal(res.totalCreditedDays, 150);
+  assert.equal(res.remainingDaysFull, 0);
+  assert.equal(res.daysProgressPct, 100);
+  assert.ok(res.totalFullMonths < 6, `Expected < 6 full months, got ${res.totalFullMonths}`);
+  assert.ok(res.remainingMonthsFull > 0);
+  assert.equal(res.overallProgressPct, res.monthsProgressPct);
+  assert.equal(res.isEligibleFull, false);
+  assert.ok(res.alerts.some((a) => a.title.includes('טרם הושלמו 6 חודשים')));
+});
+
+test('50. 6-day workweek and disabled 5->6 switch do not award the weekly bonus day', () => {
+  const shifts = generateWeekdayShifts('2026-02-01', 2, 5); // 2 weeks × 5 days = 10 actual
+  const res6Day = calculatePreferredWorkProgress({
+    shifts,
+    settings: { ...baseSettings, workweekType: '6_days', preferredCount5As6: true },
+    todayYmd: '2026-03-01',
+  });
+  assert.equal(res6Day.apply5To6, false);
+  assert.equal(res6Day.fiveToSixBonusDays, 0);
+  assert.equal(res6Day.totalCreditedDays, 10);
+
+  const resDisabled = calculatePreferredWorkProgress({
+    shifts,
+    settings: { ...baseSettings, workweekType: '5_days', preferredCount5As6: false },
+    todayYmd: '2026-03-01',
+  });
+  assert.equal(resDisabled.apply5To6, false);
+  assert.equal(resDisabled.fiveToSixBonusDays, 0);
+  assert.equal(resDisabled.totalCreditedDays, 10);
+});
+
+test('51. Full workday qualification: short <7h excluded, 7h night & 6h Erev Yom Kippur qualify, split shifts combine, 12h OT = 1 day', () => {
+  const shifts = [
+    // Short 5h shift -> excluded into partialShortDaysCount
+    { id: 'short', date: '2026-09-13', startTime: '08:00', endTime: '13:00', breakMinutes: 0, breakPaid: true },
+    // 7h night shift -> qualifies (420 min)
+    { id: 'night7', date: '2026-09-14', startTime: '23:00', endTime: '06:00', breakMinutes: 0, breakPaid: true },
+    // Two split 4h shifts on same date -> combine to 8h = 1 qualifying day
+    { id: 'split1', date: '2026-09-15', startTime: '08:00', endTime: '12:00', breakMinutes: 0, breakPaid: true },
+    { id: 'split2', date: '2026-09-15', startTime: '16:00', endTime: '20:00', breakMinutes: 0, breakPaid: true },
+    // 12h overtime shift -> still max 1 day
+    { id: 'ot12', date: '2026-09-16', startTime: '07:00', endTime: '19:00', breakMinutes: 0, breakPaid: true },
+    // Erev Yom Kippur 2026 (2026-09-20): 6h statutory full day qualifies in 5-day week!
+    { id: 'eyk6', date: '2026-09-20', startTime: '08:00', endTime: '14:00', breakMinutes: 0, breakPaid: true },
+  ];
+  const res = calculatePreferredWorkProgress({
+    shifts,
+    settings: { ...baseSettings, workweekType: '5_days', preferredCount5As6: false },
+    todayYmd: '2026-10-01',
+  });
+  assert.equal(res.partialShortDaysCount, 1);
+  assert.equal(res.loggedActualFullDays, 4);
+  assert.equal(res.totalCreditedDays, 4);
+});
+
+test('52. Excludes per-shift opt-out, pre-discharge shifts, and post-deadline shifts accurately', () => {
+  const shifts = [
+    { id: 'pre', date: '2024-05-15', startTime: '07:00', endTime: '15:00' }, // before discharge
+    { id: 'optout', date: '2024-07-01', startTime: '07:00', endTime: '15:00', preferredWorkEligible: false },
+    { id: 'valid1', date: '2024-07-02', startTime: '07:00', endTime: '15:00' },
+    { id: 'post', date: '2026-07-01', startTime: '07:00', endTime: '15:00' }, // after 2026-06-01 deadline
+  ];
+  const res = calculatePreferredWorkProgress({
+    shifts,
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2024-06-01',
+      preferredMiluimDays: 0,
+      preferredCount5As6: false,
+    },
+    todayYmd: '2026-07-15',
+  });
+  assert.equal(res.excludedBeforeDischargeShifts, 1);
+  assert.equal(res.excludedOptOutShifts, 1);
+  assert.equal(res.excludedAfterDeadlineShifts, 1);
+  assert.equal(res.loggedActualFullDays, 1);
+  assert.equal(res.totalCreditedDays, 1);
+});
+
+test('53. Miluim days extend the 24-month completion window day-for-day', () => {
+  const shifts = [
+    { id: 'in-ext', date: '2026-02-10', startTime: '07:00', endTime: '15:00' },
+    { id: 'past-ext', date: '2026-02-20', startTime: '07:00', endTime: '15:00' },
+  ];
+  const res = calculatePreferredWorkProgress({
+    shifts,
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2024-01-01',
+      preferredMiluimDays: 45, // 2026-01-01 + 45d = 2026-02-15
+      preferredCount5As6: false,
+    },
+    todayYmd: '2026-02-12',
+  });
+  assert.equal(res.baseCompletionDeadline, '2026-01-01');
+  assert.equal(res.completionDeadline, '2026-02-15');
+  assert.equal(res.isCompletionWindowExpired, false);
+  assert.equal(res.loggedActualFullDays, 1);
+  assert.equal(res.excludedAfterDeadlineShifts, 1);
+});
+
+test('54. Unemployment benefit deduction (Section 174(c)): 20 days -> 9,800 ₪; 138 days -> 0 ₪', () => {
+  const res20 = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      preferredUnemploymentDays: 20,
+    },
+    todayYmd: '2026-06-01',
+  });
+  assert.equal(res20.estimatedFullGrant, 9800);
+  assert.equal(res20.unemploymentDeductionILS, 1661);
+  assert.equal(res20.estimatedAgricultureGrant, Math.round(7641 * (118 / 138)));
+
+  const res138 = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2025-11-01',
+      preferredPriorDays: 150,
+      preferredPriorMonths: 6,
+      preferredPriorStartDate: '2026-01-01',
+      preferredUnemploymentDays: 138,
+    },
+    todayYmd: '2026-08-01',
+  });
+  assert.equal(res138.estimatedFullGrant, 0);
+  assert.equal(res138.isEligibleFull, false);
+});
+
+test('55. Year-1 start exempts from unemployment check; Year-2 start requires unemployment confirmation (or Year-1 priorStartDate)', () => {
+  // Started in Year 2 (discharge 2025-01-01, first shift 2026-02-01) without unemployment confirmation
+  const resUnconfirmed = calculatePreferredWorkProgress({
+    shifts: [{ id: 'y2', date: '2026-02-01', startTime: '07:00', endTime: '15:00' }],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2025-01-01',
+      preferredPriorDays: 149,
+      preferredPriorMonths: 6,
+      preferredYear2UnemploymentEligible: false,
+    },
+    todayYmd: '2026-09-01',
+  });
+  assert.equal(resUnconfirmed.startedWithinFirstYear, false);
+  assert.equal(resUnconfirmed.unemploymentRuleStatus, 'required_unconfirmed');
+  assert.equal(resUnconfirmed.isEligibleFull, false);
+
+  // Confirming unemployment eligibility in Year 2 unlocks eligibility
+  const resConfirmed = calculatePreferredWorkProgress({
+    shifts: [{ id: 'y2', date: '2026-02-01', startTime: '07:00', endTime: '15:00' }],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2025-01-01',
+      preferredPriorDays: 149,
+      preferredPriorMonths: 6,
+      preferredYear2UnemploymentEligible: true,
+    },
+    todayYmd: '2026-09-01',
+  });
+  assert.equal(resConfirmed.unemploymentRuleStatus, 'met');
+  assert.equal(resConfirmed.isEligibleFull, true);
+
+  // Prior preferred work start date inside Year 1 grants exemption even if app shifts are in Year 2
+  const resPriorYear1 = calculatePreferredWorkProgress({
+    shifts: [{ id: 'y2', date: '2026-02-01', startTime: '07:00', endTime: '15:00' }],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2025-01-01',
+      preferredPriorStartDate: '2025-10-15',
+      preferredPriorDays: 149,
+      preferredPriorMonths: 6,
+      preferredYear2UnemploymentEligible: false,
+    },
+    todayYmd: '2026-09-01',
+  });
+  assert.equal(resPriorYear1.startedWithinFirstYear, true);
+  assert.equal(resPriorYear1.unemploymentRuleStatus, 'exempt');
+  assert.equal(resPriorYear1.isEligibleFull, true);
+});
+
+test('56. Agriculture partial grant: 4 full months & 100 credited days qualifies for 7,641 ₪ partial grant', () => {
+  const res = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2025-10-01',
+      preferredIndustry: 'agriculture',
+      preferredPriorDays: 100,
+      preferredPriorMonths: 4,
+      preferredPriorStartDate: '2025-11-01',
+    },
+    todayYmd: '2026-04-01',
+  });
+  assert.equal(res.supportsAgriculturePartial, true);
+  assert.equal(res.isEligibleAgriculturePartial, true);
+  assert.equal(res.isEligibleFull, false);
+  assert.equal(res.estimatedAgricultureGrant, 7641);
+  assert.equal(res.overallStatus, 'eligible_partial');
+});
+
+test('57. Security non-eligible site, clerical role, and ineligible service mark profile ineligible + security tips', () => {
+  const resNonEligibleSec = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      employmentSector: 'security',
+      preferredDischargeDate: '2025-10-01',
+      preferredIndustry: 'security_non_eligible',
+      preferredPriorDays: 150,
+      preferredPriorMonths: 6,
+      preferredPriorStartDate: '2025-11-01',
+    },
+    todayYmd: '2026-06-01',
+  });
+  assert.equal(resNonEligibleSec.industryEligible, false);
+  assert.equal(resNonEligibleSec.isEligibleFull, false);
+  assert.equal(resNonEligibleSec.overallStatus, 'ineligible');
+  assert.ok(resNonEligibleSec.alerts.some((a) => a.severity === 'warning' && a.title.includes('אתר האבטחה')));
+
+  const resClerical = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      preferredIndustry: 'hotels',
+      preferredIsClerical: true,
+      preferredPriorDays: 150,
+      preferredPriorMonths: 6,
+    },
+    todayYmd: '2026-06-01',
+  });
+  assert.equal(resClerical.industryEligible, false);
+  assert.equal(resClerical.isEligibleFull, false);
+  assert.equal(resClerical.overallStatus, 'ineligible');
+
+  const resEligibleSec = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      employmentSector: 'security',
+      preferredIndustry: 'hotels',
+      preferredIsClerical: false,
+    },
+    todayYmd: '2026-06-01',
+  });
+  assert.equal(resEligibleSec.industryEligible, true);
+  assert.ok(resEligibleSec.alerts.some((a) => a.title.includes('חברת שמירה')));
+});
+
+test('58. Claim deadline (42 months) expiration & leap-year date clamping', () => {
+  assert.equal(addMonthsYMD('2024-02-29', 24), '2026-02-28');
+  assert.equal(addMonthsYMD('2024-01-31', 42), '2027-07-31');
+
+  const resExpired = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '2022-01-01', // 42m deadline = 2025-07-01
+      preferredPriorDays: 150,
+      preferredPriorMonths: 6,
+      preferredPriorStartDate: '2022-03-01',
+    },
+    todayYmd: '2026-01-10',
+  });
+  assert.equal(resExpired.claimDeadline, '2025-07-01');
+  assert.equal(resExpired.isClaimWindowExpired, true);
+  assert.equal(resExpired.isEligibleFull, false);
+  assert.equal(resExpired.overallStatus, 'expired');
+});
+
 
 
 

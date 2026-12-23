@@ -30,6 +30,9 @@ import {
   DEFAULT_TAX_SETTINGS,
   calculateIsraeliNetSalary,
 } from './israeliNetSalary.js';
+import {
+  DEFAULT_PREFERRED_WORK_SETTINGS,
+} from './preferredWorkGrant.js';
 
 export const ISRAEL_LABOR_LAW_2026 = {
   MIN_WAGE_HOURLY: 35.4,
@@ -243,6 +246,7 @@ export const DEFAULT_SETTINGS = {
   themePalette: 'mediterranean', // M3 Expressive seed palette
   colorScheme: 'light',          // 'light' | 'dark'
   ...DEFAULT_TAX_SETTINGS,
+  ...DEFAULT_PREFERRED_WORK_SETTINGS,
 };
 
 export const HEBREW_DAYS_SHORT = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
