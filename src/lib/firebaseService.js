@@ -1,25 +1,8 @@
 /**
  * Firebase Auth + Cloud Firestore real-time persistence service,
- * with seamless Local/Demo mode fallback and runtime Firebase config support.
+ * with lazy SDK loading (code-split chunks), Firestore IndexedDB persistent cache,
+ * seamless Local/Demo mode fallback, and runtime Firebase config support.
  */
-import { initializeApp, getApps, deleteApp } from 'firebase/app';
-import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
-  onAuthStateChanged,
-} from 'firebase/auth';
-import {
-  getFirestore,
-  doc,
-  collection,
-  setDoc,
-  deleteDoc,
-  onSnapshot,
-  writeBatch,
-  serverTimestamp,
-} from 'firebase/firestore';
 import { DEFAULT_SETTINGS } from './israeliLaborLaw.js';
 
 const RUNTIME_CONFIG_KEY = 'sachar_firebase_runtime_config_v1';
@@ -30,6 +13,25 @@ let appInstance = null;
 let authInstance = null;
 let dbInstance = null;
 let activeConfigSource = 'none'; // 'env' | 'runtime' | 'none'
+
+let authSdkPromise = null;
+let firestoreSdkPromise = null;
+
+function loadFirebaseAuthSdk() {
+  if (!authSdkPromise) {
+    authSdkPromise = Promise.all([import('firebase/app'), import('firebase/auth')]).then(
+      ([appMod, authMod]) => ({ appMod, authMod }),
+    );
+  }
+  return authSdkPromise;
+}
+
+function loadFirestoreSdk() {
+  if (!firestoreSdkPromise) {
+    firestoreSdkPromise = import('firebase/firestore');
+  }
+  return firestoreSdkPromise;
+}
 
 /**
  * Load Firebase config from Vite .env variables if present.
@@ -105,7 +107,8 @@ export function getActiveFirebaseConfig() {
 export async function resetAndInitFirebase() {
   if (appInstance) {
     try {
-      await deleteApp(appInstance);
+      const { appMod } = await loadFirebaseAuthSdk();
+      await appMod.deleteApp(appInstance);
     } catch {
       // ignore if already deleted
     }
@@ -113,36 +116,65 @@ export async function resetAndInitFirebase() {
     authInstance = null;
     dbInstance = null;
   }
-  return initFirebaseIfConfigured();
+  return ensureFirebaseAuth();
 }
 
-export function initFirebaseIfConfigured() {
-  if (appInstance && authInstance && dbInstance) {
-    return { ready: true, source: activeConfigSource, auth: authInstance, db: dbInstance };
+async function ensureFirebaseAuth() {
+  if (appInstance && authInstance) {
+    const { authMod } = await loadFirebaseAuthSdk();
+    return { ready: true, source: activeConfigSource, app: appInstance, auth: authInstance, authMod };
   }
 
   const { config, source } = getActiveFirebaseConfig();
   if (!config) {
     activeConfigSource = 'none';
-    return { ready: false, source: 'none', auth: null, db: null };
+    return { ready: false, source: 'none', app: null, auth: null, authMod: null };
   }
 
   try {
-    const existing = getApps().find((a) => a.name === 'sachar-expressive');
-    appInstance = existing || initializeApp(config, 'sachar-expressive');
-    authInstance = getAuth(appInstance);
-    dbInstance = getFirestore(appInstance);
+    const { appMod, authMod } = await loadFirebaseAuthSdk();
+    const existing = appMod.getApps().find((a) => a.name === 'sachar-expressive');
+    appInstance = existing || appMod.initializeApp(config, 'sachar-expressive');
+    authInstance = authMod.getAuth(appInstance);
     activeConfigSource = source;
-    return { ready: true, source, auth: authInstance, db: dbInstance };
+    return { ready: true, source, app: appInstance, auth: authInstance, authMod };
   } catch (err) {
     console.error('Firebase init error:', err);
     activeConfigSource = 'none';
-    return { ready: false, source: 'none', error: err, auth: null, db: null };
+    return { ready: false, source: 'none', error: err, app: null, auth: null, authMod: null };
   }
 }
 
+async function ensureFirestore() {
+  const base = await ensureFirebaseAuth();
+  if (!base.ready || !base.app) {
+    return { ready: false, db: null, fsMod: null };
+  }
+
+  const fsMod = await loadFirestoreSdk();
+  if (!dbInstance) {
+    try {
+      dbInstance = fsMod.initializeFirestore(base.app, {
+        localCache: fsMod.persistentLocalCache({
+          tabManager: fsMod.persistentMultipleTabManager(),
+        }),
+      });
+    } catch {
+      // Fallback if Firestore was already initialized or IndexedDB is restricted
+      dbInstance = fsMod.getFirestore(base.app);
+    }
+  }
+
+  return { ready: true, db: dbInstance, fsMod };
+}
+
+export function initFirebaseIfConfigured() {
+  const { config, source } = getActiveFirebaseConfig();
+  return { ready: Boolean(config), source };
+}
+
 export function isFirebaseReady() {
-  return Boolean(initFirebaseIfConfigured().ready);
+  return Boolean(getActiveFirebaseConfig().config);
 }
 
 /**
@@ -169,111 +201,142 @@ export function translateFirebaseError(err) {
 }
 
 export function subscribeAuth(callback) {
-  const { ready, auth } = initFirebaseIfConfigured();
-  if (!ready || !auth) {
-    callback(null);
-    return () => {};
+  let active = true;
+  let innerUnsub = null;
+
+  const authPromise = ensureFirebaseAuth();
+  // Prefetch Firestore SDK chunk in parallel so signed-in users avoid a sequential Auth -> Firestore waterfall
+  if (getActiveFirebaseConfig().config) {
+    loadFirestoreSdk().catch(() => {});
   }
-  return onAuthStateChanged(auth, callback);
+
+  authPromise.then(({ ready, auth, authMod }) => {
+    if (!active) return;
+    if (!ready || !auth || !authMod) {
+      callback(null);
+      return;
+    }
+    innerUnsub = authMod.onAuthStateChanged(auth, (user) => {
+      if (active) callback(user);
+    });
+  });
+
+  return () => {
+    active = false;
+    if (innerUnsub) innerUnsub();
+  };
 }
 
 export async function loginWithGoogle() {
-  const { ready, auth } = initFirebaseIfConfigured();
-  if (!ready || !auth) throw new Error('Firebase אינו מוגדר עדיין.');
-  const provider = new GoogleAuthProvider();
+  const { ready, auth, authMod } = await ensureFirebaseAuth();
+  if (!ready || !auth || !authMod) throw new Error('Firebase אינו מוגדר עדיין.');
+  const provider = new authMod.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(auth, provider);
+  const cred = await authMod.signInWithPopup(auth, provider);
   return cred.user;
 }
 
 export async function logoutFirebase() {
-  const { ready, auth } = initFirebaseIfConfigured();
-  if (ready && auth) {
-    await signOut(auth);
+  const { ready, auth, authMod } = await ensureFirebaseAuth();
+  if (ready && auth && authMod) {
+    await authMod.signOut(auth);
   }
 }
 
 /**
- * Subscribe to real-time user settings and shifts from Firestore.
+ * Subscribe to real-time user settings and shifts from Firestore (lazy-loaded SDK + IndexedDB cache).
  */
 export function subscribeCloudData(uid, { onSettings, onShifts, onError }) {
-  const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid) return () => {};
+  if (!uid) return () => {};
+  let active = true;
+  let unsubSettings = null;
+  let unsubShifts = null;
 
-  const settingsRef = doc(db, 'users', uid, 'meta', 'settings');
-  const shiftsRef = collection(db, 'users', uid, 'shifts');
+  ensureFirestore().then(({ ready, db, fsMod }) => {
+    if (!active || !ready || !db || !fsMod) return;
 
-  const unsubSettings = onSnapshot(
-    settingsRef,
-    (snap) => {
-      if (snap.exists()) {
-        onSettings({ ...DEFAULT_SETTINGS, ...snap.data() });
-      } else {
-        onSettings(null);
-      }
-    },
-    (err) => onError && onError(err),
-  );
+    const settingsRef = fsMod.doc(db, 'users', uid, 'meta', 'settings');
+    const shiftsRef = fsMod.collection(db, 'users', uid, 'shifts');
 
-  const unsubShifts = onSnapshot(
-    shiftsRef,
-    (snap) => {
-      const list = [];
-      snap.forEach((docSnap) => {
-        list.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      onShifts(list);
-    },
-    (err) => onError && onError(err),
-  );
+    unsubSettings = fsMod.onSnapshot(
+      settingsRef,
+      (snap) => {
+        if (!active) return;
+        if (snap.exists()) {
+          onSettings({ ...DEFAULT_SETTINGS, ...snap.data() });
+        } else {
+          onSettings(null);
+        }
+      },
+      (err) => active && onError && onError(err),
+    );
+
+    unsubShifts = fsMod.onSnapshot(
+      shiftsRef,
+      (snap) => {
+        if (!active) return;
+        const list = [];
+        snap.forEach((docSnap) => {
+          list.push({ id: docSnap.id, ...docSnap.data() });
+        });
+        onShifts(list);
+      },
+      (err) => active && onError && onError(err),
+    );
+  });
 
   return () => {
-    unsubSettings();
-    unsubShifts();
+    active = false;
+    if (unsubSettings) unsubSettings();
+    if (unsubShifts) unsubShifts();
   };
 }
 
 export async function saveCloudSettings(uid, settings) {
-  const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid) return;
-  const ref = doc(db, 'users', uid, 'meta', 'settings');
-  await setDoc(ref, { ...settings, updatedAt: serverTimestamp() }, { merge: true });
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) return;
+  const ref = fsMod.doc(db, 'users', uid, 'meta', 'settings');
+  await fsMod.setDoc(ref, { ...settings, updatedAt: fsMod.serverTimestamp() }, { merge: true });
 }
 
 export async function upsertCloudShift(uid, shift) {
-  const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid) return;
-  const ref = doc(db, 'users', uid, 'shifts', shift.id);
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) return;
+  const ref = fsMod.doc(db, 'users', uid, 'shifts', shift.id);
   const { id, ...payload } = shift;
-  await setDoc(ref, { ...payload, updatedAt: serverTimestamp() }, { merge: true });
+  await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() }, { merge: true });
 }
 
 export async function deleteCloudShift(uid, shiftId) {
-  const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid) return;
-  await deleteDoc(doc(db, 'users', uid, 'shifts', shiftId));
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) return;
+  await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'shifts', shiftId));
 }
 
 export async function batchUpsertCloudShifts(uid, shifts) {
-  const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid || !shifts?.length) return;
-  const batch = writeBatch(db);
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid || !shifts?.length) return;
+  const batch = fsMod.writeBatch(db);
   for (const shift of shifts) {
     const { id, ...payload } = shift;
-    batch.set(doc(db, 'users', uid, 'shifts', id), {
-      ...payload,
-      updatedAt: serverTimestamp(),
-    }, { merge: true });
+    batch.set(
+      fsMod.doc(db, 'users', uid, 'shifts', id),
+      {
+        ...payload,
+        updatedAt: fsMod.serverTimestamp(),
+      },
+      { merge: true },
+    );
   }
   await batch.commit();
 }
 
 export async function batchDeleteCloudShifts(uid, shiftIds) {
-  const { ready, db } = initFirebaseIfConfigured();
-  if (!ready || !db || !uid || !shiftIds?.length) return;
-  const batch = writeBatch(db);
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid || !shiftIds?.length) return;
+  const batch = fsMod.writeBatch(db);
   for (const id of shiftIds) {
-    batch.delete(doc(db, 'users', uid, 'shifts', id));
+    batch.delete(fsMod.doc(db, 'users', uid, 'shifts', id));
   }
   await batch.commit();
 }

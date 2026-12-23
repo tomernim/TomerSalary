@@ -2585,6 +2585,209 @@ button {
 }
 
 /* ==========================================================================
+   Decluttered M3 Accordion, Compact Preferred Strip & Unified Analytics Tabs
+   ========================================================================== */
+
+.m3-accordion {
+  margin-top: 10px;
+  border-radius: 18px;
+  background: var(--md-surface-low);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 55%, transparent);
+  overflow: hidden;
+}
+
+.m3-accordion-card {
+  margin-top: 0;
+  margin-bottom: 16px;
+  border-radius: 24px;
+  background: var(--md-surface-lowest);
+  box-shadow: var(--md-elev-1);
+}
+
+.m3-accordion > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 16px;
+  font-size: 0.87rem;
+  font-weight: 800;
+  color: var(--md-on-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  user-select: none;
+  transition: background-color var(--md-duration-fast);
+}
+
+.m3-accordion > summary::-webkit-details-marker {
+  display: none;
+}
+
+.m3-accordion > summary:hover {
+  background: color-mix(in srgb, var(--md-primary) 6%, transparent);
+}
+
+.m3-accordion > summary::after {
+  content: '▾';
+  font-size: 1rem;
+  color: var(--md-on-surface-variant);
+  transition: transform var(--md-duration-fast);
+  flex-shrink: 0;
+}
+
+.m3-accordion[open] > summary::after {
+  transform: rotate(180deg);
+}
+
+.m3-accordion-body {
+  padding: 4px 16px 16px;
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 40%, transparent);
+}
+
+/* Compact 1-line Preferred Work Strip on Main Dashboard */
+.pw-mini-strip {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 18px;
+  margin-bottom: 18px;
+  border-radius: 22px;
+  background: linear-gradient(
+    135deg,
+    var(--md-surface-lowest) 0%,
+    color-mix(in srgb, var(--md-primary-container) 26%, var(--md-surface-lowest)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--md-primary) 22%, var(--md-outline-variant));
+  box-shadow: var(--md-elev-1);
+  color: var(--md-on-surface);
+  text-align: right;
+  cursor: pointer;
+  transition: transform var(--md-duration-fast), box-shadow var(--md-duration-fast);
+}
+
+.pw-mini-strip:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--md-elev-2);
+}
+
+.pw-mini-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pw-mini-strip-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pw-mini-strip-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 0.86rem;
+}
+
+.pw-mini-strip-meta strong {
+  font-weight: 800;
+}
+
+.pw-mini-strip-meta span {
+  color: var(--md-on-surface-variant);
+  font-weight: 600;
+  font-size: 0.82rem;
+}
+
+.pw-mini-strip-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 180px;
+  max-width: 340px;
+}
+
+.pw-mini-strip-right .pw-bar-track {
+  flex: 1;
+  height: 8px;
+}
+
+.pw-mini-strip-pct {
+  font-family: var(--md-font-display);
+  font-weight: 800;
+  font-size: 0.9rem;
+  color: var(--md-primary);
+  white-space: nowrap;
+}
+
+/* Unified Analytics Card on Dashboard */
+.analytics-panel {
+  border-radius: 28px;
+  background: var(--md-surface-lowest);
+  padding: 20px 22px;
+  box-shadow: var(--md-elev-1);
+  margin-top: 22px;
+}
+
+.analytics-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.analytics-panel-head h2 {
+  font-size: 1.12rem;
+  font-weight: 800;
+  margin: 0;
+}
+
+/* Gentle Cloud Sync / Lazy View Loading State */
+.lazy-loading-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 20px;
+  border-radius: 24px;
+  background: var(--md-surface-lowest);
+  color: var(--md-on-surface-variant);
+  font-weight: 700;
+  font-size: 0.92rem;
+  box-shadow: var(--md-elev-1);
+}
+
+.insights-more-btn {
+  align-self: flex-start;
+  margin-top: -2px;
+}
+
+@media (max-width: 760px) {
+  .top-bar-subtitle {
+    display: none;
+  }
+
+  .pw-mini-strip-right {
+    max-width: none;
+    width: 100%;
+  }
+}
+
+/* ==========================================================================
    Animations
    ========================================================================== */
 
