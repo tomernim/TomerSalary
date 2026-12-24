@@ -94,7 +94,7 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
             <li><strong>פנסיה על יסוד + הבראה:</strong> <strong>7% עובד</strong> · <strong>7.5% מעסיק</strong> · <strong>8.33% פיצויים</strong>.</li>
             <li><strong>פנסיה על נוספות, שבת וחג:</strong> <strong>7% עובד</strong> · <strong>7.5% מעסיק</strong> · <strong>6% פיצויים</strong>.</li>
             <li><strong>נסיעות:</strong> <strong>5% עובד</strong> + <strong>5% מעסיק</strong> לפנסיה.</li>
-            <li><strong>קרן השתלמות חובה:</strong> <strong>2.5% עובד</strong> + <strong>7.5% מעסיק</strong> על בסיס מינימום כללי (35.40 ₪ עד 182 ש׳) + הבראה.</li>
+            <li><strong>קרן השתלמות חובה:</strong> <strong>2.5% עובד</strong> + <strong>7.5% מעסיק</strong> — בצו 2022 על מינימום (35.40 ₪) + הבראה, ובהסכם העבודה (סעיף 24) <strong>תנאי מיטיב על שכר היסוד בפועל + הבראה</strong> (רטרואקטיבית בתום חודשיים).</li>
           </ul>
         </article>
 

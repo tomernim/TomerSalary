@@ -32,6 +32,7 @@ import {
 } from './israeliNetSalary.js';
 import {
   DEFAULT_PREFERRED_WORK_SETTINGS,
+  addMonthsYMD,
 } from './preferredWorkGrant.js';
 
 export const ISRAEL_LABOR_LAW_2026 = {
@@ -195,9 +196,26 @@ export const SECURITY_SECTOR_PRESET = {
   enableKerenHishtalmut: true,
   khEmployeePct: 2.5,
   khEmployerPct: 7.5,
-  securityKhBaseMode: 'min_wage',
+  khCapToExempt: false,
+  securityKhBaseMode: 'actual_base',
   securityWeekend36h: true,
   securityIncludeHavraa: true,
+};
+
+/**
+ * One-click preset matching the signed Security Guard Employment Contract
+ * (5-day 42h workweek, 9h standard shifts, min 5 shifts/week, payday 9th,
+ * Section 14 pension 7%/7.5%/8.33% retro after 1m, KH 2.5%/7.5% on actual base+havraa
+ * uncapped retro after 2m, start date 27.12.2026). Does not overwrite custom hourlyRate.
+ */
+export const SECURITY_CONTRACT_PRESET = {
+  ...SECURITY_SECTOR_PRESET,
+  securityRole: 'guard',
+  enablePension: true,
+  securitySeniorityYears: 1,
+  employmentStartDate: '2026-12-27',
+  salaryPayDay: 9,
+  minWeeklyShifts: 5,
 };
 
 export const GENERAL_SECTOR_PRESET = {
@@ -219,8 +237,13 @@ export const DEFAULT_SETTINGS = {
   employmentSector: 'security',  // 'security' (ענף השמירה והאבטחה — ברירת מחדל) | 'general' (עובד כללי במשק)
   securityRole: 'guard',         // Role/training tier from SECURITY_ROLES
   securityWeekend36h: true,      // Fixed 36h weekly rest: Fri 16:00 -> Sun 04:00 (Section 9, 2022 Order)
-  securityIncludeHavraa: true,   // Monthly pro-rata convalescence pay (511.60 ₪/day, 1/12 per month)
+  securityIncludeHavraa: true,   // Monthly pro-rata convalescence pay (511.60 ₪/day, 1/12 per month, Clause 36)
   securitySeniorityYears: 1,     // Years of seniority for security havraa (1..25+)
+  employmentStartDate: '2026-12-27', // Contract start date (for 1m pension & 2m KH retro tracking, Clauses 18 & 24)
+  salaryPayDay: 9,               // Monthly payday deadline (9th of each month, Clause 15)
+  minWeeklyShifts: 5,            // Minimum shifts per week under contract (Clause 26)
+  useCompanyShuttle: false,      // Company-organized shuttles waive daily travel pay (Clause 17)
+  globalOvertimePay: 0,          // Optional written monthly global overtime compensation (Clause 26)
   isManualLabor: false,          // General sector break rule: manual labor (>6h) vs non-manual (>9h/8h/7h)
   wageType: 'hourly',            // 'hourly' | 'monthly'
   hourlyRate: 45.0,              // Base hourly wage in NIS
@@ -682,9 +705,20 @@ export function summarizePayrollSubset({
 
   const totalBuckets = createEmptyBuckets();
   const uniqueWorkDates = new Set();
+  const travelEligibleDates = new Set();
 
   for (const s of calculatedShifts) {
-    if (s.netMinutes > 0) uniqueWorkDates.add(s.date);
+    if (s.netMinutes > 0) {
+      uniqueWorkDates.add(s.date);
+      // Clause 17: company-organized shuttles waive daily travel pay & travel pension
+      const isShuttle =
+        s.usedCompanyShuttle !== undefined && s.usedCompanyShuttle !== null
+          ? Boolean(s.usedCompanyShuttle)
+          : Boolean(settings.useCompanyShuttle);
+      if (!isShuttle) {
+        travelEligibleDates.add(s.date);
+      }
+    }
     for (const [k, b] of Object.entries(s.buckets)) {
       totalBuckets[k].minutes += b.minutes;
       totalBuckets[k].pay += b.pay;
@@ -698,10 +732,16 @@ export function summarizePayrollSubset({
   const totalRegularMinutes = totalBuckets.regular100.minutes + totalBuckets.rest150.minutes;
   const regularBasePay = calculatedShifts.reduce((acc, s) => acc + s.regularBasePay, 0);
   const weekdayRegularPay = totalBuckets.regular100.pay;
-  const otAndRestPay = Math.max(0, totalWorkPay - weekdayRegularPay);
+
+  // Clause 26: optional written monthly global overtime compensation (active only in months with worked shifts)
+  const globalOvertimePay = calculatedShifts.length > 0 ? Math.max(0, Number(settings.globalOvertimePay || 0)) : 0;
+  const effectiveWorkPay = totalWorkPay + globalOvertimePay;
+  const otAndRestPay = Math.max(0, totalWorkPay - weekdayRegularPay) + globalOvertimePay;
 
   const uniqueDaysWorked = uniqueWorkDates.size;
-  let travelPay = uniqueDaysWorked * Math.max(0, Number(settings.travelDaily || 0));
+  const travelDaysWorked = travelEligibleDates.size;
+  const shuttleDaysCount = Math.max(0, uniqueDaysWorked - travelDaysWorked);
+  let travelPay = travelDaysWorked * Math.max(0, Number(settings.travelDaily || 0));
   if (Number(settings.travelMonthlyCap) > 0) {
     travelPay = Math.min(travelPay, Number(settings.travelMonthlyCap));
   }
@@ -713,7 +753,7 @@ export function summarizePayrollSubset({
   });
   const havraaPay = havraa.havraaPay;
 
-  const grandTotalPay = totalWorkPay + travelPay + havraaPay;
+  const grandTotalPay = effectiveWorkPay + travelPay + havraaPay;
   const totalOtMinutes =
     totalBuckets.ot125.minutes +
     totalBuckets.ot150.minutes +
@@ -735,7 +775,7 @@ export function summarizePayrollSubset({
 
   const netEstimate = calculateIsraeliNetSalary({
     grossTotal: round2(grandTotalPay),
-    workPay: round2(totalWorkPay),
+    workPay: round2(effectiveWorkPay),
     regularBasePay: round2(regularBasePay),
     weekdayRegularPay: round2(weekdayRegularPay),
     otAndRestPay: round2(otAndRestPay),
@@ -814,6 +854,36 @@ export function summarizePayrollSubset({
     });
   }
 
+  // Clauses 18 & 24: Retroactive pension (after 1m) & KH (after 2m) notice from employmentStartDate
+  if (
+    isSecurity &&
+    settings.employmentStartDate &&
+    /^\d{4}-\d{2}-\d{2}$/.test(String(settings.employmentStartDate)) &&
+    calculatedShifts.length > 0
+  ) {
+    const startDate = String(settings.employmentStartDate);
+    const latestShiftYmd = calculatedShifts.reduce((max, s) => (s.date > max ? s.date : max), '');
+    const checkYmd = effectiveRefYmd > latestShiftYmd ? effectiveRefYmd : latestShiftYmd;
+    const pensionActiveDate = addMonthsYMD(startDate, 1);
+    const khActiveDate = addMonthsYMD(startDate, 2);
+
+    if (checkYmd >= startDate && checkYmd < pensionActiveDate) {
+      insights.push({
+        id: 'contract_retro_pension_kh',
+        severity: 'info',
+        title: `חודש עבודה ראשון — פנסיה (חודש) וקה״ש (חודשיים) יופרשו רטרואקטיבית מ-${formatDotHebDate(startDate)}`,
+        detail: `לפי סעיפים 18 ו-24 להסכם העבודה, פנסיה (${settings.pensionEmployeePct}%/${settings.pensionEmployerPct}%/${settings.severancePct}%) מופרשת בתום חודש עבודה (${formatDotHebDate(pensionActiveDate)}) וקרן השתלמות (${settings.khEmployeePct}%/${settings.khEmployerPct}%) בתום חודשיים (${formatDotHebDate(khActiveDate)}) — שתיהן רטרואקטיבית מיום 1. האומדן מציג את הנטו המלא כולל ההפרשות.`,
+      });
+    } else if (checkYmd >= pensionActiveDate && checkYmd < khActiveDate) {
+      insights.push({
+        id: 'contract_retro_kh',
+        severity: 'info',
+        title: `קרן השתלמות נכנסת לתוקף ב-${formatDotHebDate(khActiveDate)} (רטרו מ-${formatDotHebDate(startDate)})`,
+        detail: `לפי סעיף 24 להסכם העבודה, הפרשות לקרן השתלמות (${settings.khEmployeePct}% עובד + ${settings.khEmployerPct}% מעסיק על שכר יסוד + הבראה) מבוצעות בתום חודשיים עבודה ורטרואקטיבית מיום העבודה הראשון.`,
+      });
+    }
+  }
+
   return {
     activeMinWage,
     workweekConfig,
@@ -823,6 +893,8 @@ export function summarizePayrollSubset({
     totals: {
       shiftCount: calculatedShifts.length,
       uniqueDaysWorked,
+      travelDaysWorked,
+      shuttleDaysCount,
       totalGrossMinutes,
       totalBreakMinutes,
       totalNetMinutes,
@@ -836,10 +908,11 @@ export function summarizePayrollSubset({
       weekdayRegularPay: round2(weekdayRegularPay),
       otAndRestPay: round2(otAndRestPay),
       workPay: round2(totalWorkPay),
+      globalOvertimePay: round2(globalOvertimePay),
       travelPay: round2(travelPay),
       havraaPay: round2(havraaPay),
       grandTotalPay: round2(grandTotalPay),
-      avgEffectiveHourly: totalNetMinutes > 0 ? round2(totalWorkPay / (totalNetMinutes / 60)) : round2(baseHourlyRate),
+      avgEffectiveHourly: totalNetMinutes > 0 ? round2(effectiveWorkPay / (totalNetMinutes / 60)) : round2(baseHourlyRate),
       fullTimeProgressPct: Math.min(150, Math.round((totalNetMinutes / (workweekConfig.monthlyHours * 60)) * 100)),
       buckets: roundedBuckets,
     },
@@ -1375,6 +1448,11 @@ export function formatCurrencyILS(amount) {
 export function formatShortHebDate(ymd) {
   const { day, month } = parseDateYMD(ymd);
   return `${day}.${month}`;
+}
+
+export function formatDotHebDate(ymd) {
+  const { day, month, year } = parseDateYMD(ymd);
+  return `${String(day).padStart(2, '0')}.${String(month).padStart(2, '0')}.${year}`;
 }
 
 export function formatFullHebDate(ymd) {

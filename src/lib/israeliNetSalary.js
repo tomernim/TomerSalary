@@ -58,15 +58,15 @@ export const ISRAEL_TAX_2026 = {
 export const DEFAULT_TAX_SETTINGS = {
   creditPoints: 2.25,            // 2.25 (גבר תושב ישראל) | 2.75 (אישה תושבת ישראל)
   enablePension: true,           // הפרשת פנסיה חובה (עובד)
-  pensionEmployeePct: 7.0,       // 7% בענף האבטחה | 6% בחוק הכללי
-  pensionEmployerPct: 7.5,       // 7.5% בענף האבטחה | 6.5% בחוק הכללי
-  severancePct: 8.33,            // 8.33% בענף האבטחה | 6% בחוק הכללי
+  pensionEmployeePct: 7.0,       // 7% בענף האבטחה (סעיף 20) | 6% בחוק הכללי
+  pensionEmployerPct: 7.5,       // 7.5% בענף האבטחה (סעיף 20) | 6.5% בחוק הכללי
+  severancePct: 8.33,            // 8.33% בענף האבטחה (סעיף 19, סעיף 14) | 6% בחוק הכללי
   pensionBaseMode: 'regular_base', // רלוונטי למצב כללי: 'regular_base' | 'all_work'
-  enableKerenHishtalmut: true,   // חובה בענף השמירה והאבטחה (אופציונלי בכללי)
+  enableKerenHishtalmut: true,   // חובה בענף השמירה והאבטחה (סעיף 24, רטרו לאחר חודשיים)
   khEmployeePct: 2.5,            // 2.5% עובד
   khEmployerPct: 7.5,            // 7.5% מעסיק
-  khCapToExempt: true,           // הגבלת הפרשה לתקרה פטורה (15,712 ₪)
-  securityKhBaseMode: 'min_wage', // 'min_wage' (צו 2022 סעיף 7: 35.40 ₪ + הבראה) | 'actual_base' (שכר יסוד בפועל + הבראה)
+  khCapToExempt: false,          // סעיף 24: ללא תקרה חוזית (מעבר לתקרה פטורה 15,712 ₪ — זקיפת שווי על העובד)
+  securityKhBaseMode: 'actual_base', // 'actual_base' (סעיף 24 בהסכם: שכר יסוד בפועל + הבראה) | 'min_wage' (צו 2022: 35.40 ₪ + הבראה)
 };
 
 function round2(n) {
@@ -255,7 +255,7 @@ export function calculateIsraeliNetSalary({
   // 2. Keren Hishtalmut (Mandatory in Security Sector; optional in General Sector)
   let rawKhBase = 0;
   if (s.enableKerenHishtalmut) {
-    if (isSecurity && (s.securityKhBaseMode || 'min_wage') === 'min_wage') {
+    if (isSecurity && (s.securityKhBaseMode || 'actual_base') === 'min_wage') {
       // Section 7 of 2022 Security Extension Order:
       // KH is calculated on general minimum wage (35.40 ₪/h, capped at 182h / 6,443.85 ₪) + monthly havraa
       let minWageWorkBase;
@@ -271,6 +271,7 @@ export function calculateIsraeliNetSalary({
       }
       rawKhBase = round2(minWageWorkBase + safeHavraaPay);
     } else if (isSecurity) {
+      // Employment Contract Clause 24: KH on actual monthly base salary + Havraa
       rawKhBase = round2(safeRegularBasePay + safeHavraaPay);
     } else {
       rawKhBase = round2(pensionBase);

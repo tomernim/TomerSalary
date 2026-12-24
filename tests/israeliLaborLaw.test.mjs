@@ -8,6 +8,7 @@ import {
   getSecurityHavraaDays,
   getSecurityMinimumWage,
   ISRAEL_LABOR_LAW_2026,
+  SECURITY_CONTRACT_PRESET,
   SECURITY_SECTOR_LAW_2026,
   summarizePayrollSubset,
 } from '../src/lib/israeliLaborLaw.js';
@@ -1355,6 +1356,199 @@ test('58. Claim deadline (42 months) expiration & leap-year date clamping', () =
   assert.equal(resExpired.isEligibleFull, false);
   assert.equal(resExpired.overallStatus, 'expired');
 });
+
+/* ==========================================================================
+   Signed Security Guard Employment Contract Tests (Clauses 15, 17, 18, 24, 26)
+   ========================================================================== */
+
+test('59. Contract Clause 24: Security KH defaults to actual base + Havraa (uncapped, employee bears tax above 15,712 ₪)', () => {
+  assert.equal(DEFAULT_SETTINGS.securityKhBaseMode, 'actual_base');
+  assert.equal(DEFAULT_SETTINGS.khCapToExempt, false);
+  assert.equal(DEFAULT_SETTINGS.employmentStartDate, '2026-12-27');
+  assert.equal(DEFAULT_SETTINGS.salaryPayDay, 9);
+  assert.equal(DEFAULT_SETTINGS.minWeeklyShifts, 5);
+  assert.equal(SECURITY_CONTRACT_PRESET.securityKhBaseMode, 'actual_base');
+  assert.equal(SECURITY_CONTRACT_PRESET.khCapToExempt, false);
+
+  // 100 regular hours @ 45 ₪/h = 4,500 base + 163.97 havraa = 4,663.97 KH base (higher than 2022 Order min_wage 3,703.97!)
+  const netContract = calculateIsraeliNetSalary({
+    grossTotal: 4663.97,
+    workPay: 4500,
+    regularBasePay: 4500,
+    weekdayRegularPay: 4500,
+    otAndRestPay: 0,
+    travelPay: 0,
+    havraaPay: 163.97,
+    totalRegularMinutes: 100 * 60,
+    settings: { employmentSector: 'security', enableKerenHishtalmut: true },
+  });
+  assert.equal(netContract.khBase, 4663.97);
+  assert.equal(netContract.khEmployee, 116.6);  // 2.5% of 4663.97
+  assert.equal(netContract.employerKH, 349.8);  // 7.5% of 4663.97
+  assert.equal(netContract.khTaxableBenefit, 0);
+
+  // High actual base above 15,712 ₪ -> uncapped KH with taxable benefit (זקיפת שווי)
+  const netHigh = calculateIsraeliNetSalary({
+    grossTotal: 18000,
+    workPay: 17700,
+    regularBasePay: 17700,
+    weekdayRegularPay: 17700,
+    otAndRestPay: 0,
+    travelPay: 0,
+    havraaPay: 300,
+    totalRegularMinutes: 182 * 60,
+    settings: { employmentSector: 'security', enableKerenHishtalmut: true },
+  });
+  assert.equal(netHigh.khBase, 18000);
+  assert.equal(netHigh.employerKH, 1350); // 7.5% of 18,000
+  // Exempt max = 7.5% of 15,712 = 1,178.40 -> taxable benefit = 171.60
+  assert.equal(netHigh.khTaxableBenefit, 171.6);
+});
+
+test('60. Contract Clause 17: Company shuttle opt-out (global & per-shift) zeros travel pay & travel pension', () => {
+  const twoShifts = [
+    { id: 'sh1', date: '2026-12-27', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'sh2', date: '2026-12-28', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+  ];
+
+  // Global shuttle ON => 0 travel pay, 0 travel pension, shuttleDaysCount = 2
+  const globalShuttle = calculatePayroll(twoShifts, {
+    ...DEFAULT_SETTINGS,
+    hourlyRate: 45,
+    travelDaily: 22.6,
+    useCompanyShuttle: true,
+  });
+  assert.equal(globalShuttle.totals.uniqueDaysWorked, 2);
+  assert.equal(globalShuttle.totals.travelDaysWorked, 0);
+  assert.equal(globalShuttle.totals.shuttleDaysCount, 2);
+  assert.equal(globalShuttle.totals.travelPay, 0);
+  assert.equal(globalShuttle.netEstimate.pensionTravelEmployee, 0);
+  assert.equal(globalShuttle.netEstimate.employerPensionTravel, 0);
+
+  // Per-shift override: global OFF, day 1 shuttle ON -> only 1 day gets travel pay (22.60 ₪)
+  const mixed1 = calculatePayroll(
+    [
+      { ...twoShifts[0], usedCompanyShuttle: true },
+      { ...twoShifts[1], usedCompanyShuttle: null },
+    ],
+    { ...DEFAULT_SETTINGS, hourlyRate: 45, travelDaily: 22.6, useCompanyShuttle: false },
+  );
+  assert.equal(mixed1.totals.travelDaysWorked, 1);
+  assert.equal(mixed1.totals.shuttleDaysCount, 1);
+  assert.equal(mixed1.totals.travelPay, 22.6);
+  assert.equal(mixed1.netEstimate.pensionTravelEmployee, 1.13); // 5% of 22.60
+
+  // Per-shift override: global ON, day 2 self-commute (usedCompanyShuttle: false) -> 1 day gets travel pay
+  const mixed2 = calculatePayroll(
+    [
+      { ...twoShifts[0], usedCompanyShuttle: null },
+      { ...twoShifts[1], usedCompanyShuttle: false },
+    ],
+    { ...DEFAULT_SETTINGS, hourlyRate: 45, travelDaily: 22.6, useCompanyShuttle: true },
+  );
+  assert.equal(mixed2.totals.travelDaysWorked, 1);
+  assert.equal(mixed2.totals.shuttleDaysCount, 1);
+  assert.equal(mixed2.totals.travelPay, 22.6);
+});
+
+test('61. Contract Clause 26: Standard 9-hour day & night shifts + 5-shift weekly count', () => {
+  const weekShifts = [
+    { id: 'c1', date: '2026-12-27', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Sun 9h: 8.6h @100% + 0.4h @125%
+    { id: 'c2', date: '2026-12-28', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Mon 9h
+    { id: 'c3', date: '2026-12-29', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Tue 9h
+    { id: 'c4', date: '2026-12-30', startTime: '22:00', endTime: '07:00', dayType: 'regular' }, // Wed night 9h: 7h @100% + 2h @125%
+    { id: 'c5', date: '2026-12-31', startTime: '15:00', endTime: '00:00', dayType: 'regular' }, // Thu 9h (shortened 7.6h + 1.4h @125%)
+  ];
+  const res = calculatePayroll(weekShifts, {
+    ...DEFAULT_SETTINGS,
+    hourlyRate: 100,
+    travelDaily: 0,
+    securityIncludeHavraa: false,
+  });
+
+  // Sun 07:00-16:00 = 516m @100% + 24m @125% -> 860 + 50 = 910 ₪
+  assert.equal(res.shifts[0].buckets.regular100.minutes, 516);
+  assert.equal(res.shifts[0].buckets.ot125.minutes, 24);
+  assert.equal(res.shifts[0].totalPay, 910);
+
+  // Wed night 22:00-07:00 = 420m @100% + 120m @125% -> 700 + 250 = 950 ₪
+  assert.equal(res.shifts[3].isNightShift, true);
+  assert.equal(res.shifts[3].buckets.regular100.minutes, 420);
+  assert.equal(res.shifts[3].buckets.ot125.minutes, 120);
+  assert.equal(res.shifts[3].totalPay, 950);
+
+  assert.equal(res.weeks.length, 1);
+  assert.equal(res.weeks[0].shiftCount, 5);
+});
+
+test('62. Contract Clauses 18 & 24: Retroactive pension (1m) and KH (2m) insights from employmentStartDate', () => {
+  const secCfg = { ...DEFAULT_SETTINGS, employmentStartDate: '2026-12-27', hourlyRate: 45, travelDaily: 0 };
+
+  // Pre-start date (2026-12-15) -> no retro notice
+  const pre = calculatePayroll(
+    [{ id: 'r0', date: '2026-12-15', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    secCfg,
+  );
+  assert.equal(pre.insights.some((i) => i.id.startsWith('contract_retro_')), false);
+
+  // Month 1 (2026-12-28 < 2027-01-27) -> both pension & KH retro notice
+  const m1 = calculatePayroll(
+    [{ id: 'r1', date: '2026-12-28', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    secCfg,
+  );
+  assert.equal(m1.insights.some((i) => i.id === 'contract_retro_pension_kh'), true);
+  assert.equal(m1.insights.some((i) => i.id === 'contract_retro_kh'), false);
+
+  // Month 2 (2027-02-10 >= 2027-01-27 && < 2027-02-27) -> KH-only retro notice
+  const m2 = calculatePayroll(
+    [{ id: 'r2', date: '2027-02-10', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    secCfg,
+  );
+  assert.equal(m2.insights.some((i) => i.id === 'contract_retro_pension_kh'), false);
+  assert.equal(m2.insights.some((i) => i.id === 'contract_retro_kh'), true);
+
+  // Month 3+ (2027-03-05 >= 2027-02-27) -> both active, no retro notice
+  const m3 = calculatePayroll(
+    [{ id: 'r3', date: '2027-03-05', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    secCfg,
+  );
+  assert.equal(m3.insights.some((i) => i.id.startsWith('contract_retro_')), false);
+});
+
+test('63. Contract Clause 26: Optional globalOvertimePay flows into gross, security pension & 6% OT severance without altering KH base', () => {
+  const shift = [{ id: 'g1', date: '2027-03-01', startTime: '07:00', endTime: '15:00', dayType: 'regular' }]; // 8h * 100 = 800
+  const baseCfg = {
+    ...DEFAULT_SETTINGS,
+    hourlyRate: 100,
+    travelDaily: 0,
+    securityIncludeHavraa: false,
+    enablePension: true,
+    enableKerenHishtalmut: true,
+    globalOvertimePay: 0,
+  };
+  const withoutGlobal = calculatePayroll(shift, baseCfg);
+  const withGlobal = calculatePayroll(shift, { ...baseCfg, globalOvertimePay: 1000 });
+
+  assert.equal(withoutGlobal.totals.globalOvertimePay, 0);
+  assert.equal(withGlobal.totals.globalOvertimePay, 1000);
+  assert.equal(withGlobal.totals.workPay, 800);
+  assert.equal(withGlobal.totals.grandTotalPay, 1800);
+
+  // Security pension increases by 7% emp (+70), 7.5% er (+75), 6% OT severance (+60)
+  assert.equal(Math.round((withGlobal.netEstimate.pensionEmployee - withoutGlobal.netEstimate.pensionEmployee) * 100) / 100, 70);
+  assert.equal(Math.round((withGlobal.netEstimate.employerPension - withoutGlobal.netEstimate.employerPension) * 100) / 100, 75);
+  assert.equal(Math.round((withGlobal.netEstimate.employerSeverance - withoutGlobal.netEstimate.employerSeverance) * 100) / 100, 60);
+
+  // KH base stays on actual regular base (800 ₪), NOT inflated by overtime!
+  assert.equal(withGlobal.netEstimate.khBase, 800);
+  assert.equal(withGlobal.netEstimate.khBase, withoutGlobal.netEstimate.khBase);
+
+  // Empty month with 0 shifts -> globalOvertimePay stays 0
+  const emptyMonth = calculatePayroll([], { ...baseCfg, globalOvertimePay: 1000 });
+  assert.equal(emptyMonth.totals.globalOvertimePay, 0);
+  assert.equal(emptyMonth.totals.grandTotalPay, 0);
+});
+
 
 
 

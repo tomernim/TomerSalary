@@ -6,6 +6,7 @@ import {
   HEBREW_DAYS_SHORT,
   HEBREW_MONTHS,
   ISRAEL_LABOR_LAW_2026,
+  SECURITY_CONTRACT_PRESET,
   SECURITY_ROLES,
   SECURITY_SECTOR_LAW_2026,
   SECURITY_SECTOR_PRESET,
@@ -326,6 +327,12 @@ async function saveShift(shiftObj) {
       Number.isFinite(customRateNum) && customRateNum > 0
         ? Math.round(customRateNum * 100) / 100
         : null,
+    usedCompanyShuttle:
+      shiftObj.usedCompanyShuttle === true
+        ? true
+        : shiftObj.usedCompanyShuttle === false
+          ? false
+          : null,
     preferredWorkEligible: shiftObj.preferredWorkEligible !== false,
     note: String(shiftObj.note || '').trim(),
   };
@@ -612,7 +619,14 @@ function exportMonthCSV() {
   rows.push(['ענף תעסוקה', isSecurity ? `ענף השמירה והאבטחה (${payroll.activeMinWage.roleName})` : 'עובד כללי במשק']);
   rows.push(['שכר בסיס שעתי', payroll.baseHourlyRate.toFixed(2)]);
   rows.push(['סה"כ שכר עבודה', payroll.totals.workPay.toFixed(2)]);
-  rows.push(['דמי נסיעות', payroll.totals.travelPay.toFixed(2)]);
+  if (payroll.totals.globalOvertimePay > 0) {
+    rows.push(['גמול שעות נוספות גלובליות', payroll.totals.globalOvertimePay.toFixed(2)]);
+  }
+  const travelRowLabel =
+    payroll.totals.shuttleDaysCount > 0
+      ? `דמי נסיעות (${payroll.totals.travelDaysWorked} ימי נסיעות · ${payroll.totals.shuttleDaysCount} בהסעה)`
+      : 'דמי נסיעות';
+  rows.push([travelRowLabel, payroll.totals.travelPay.toFixed(2)]);
   if (payroll.totals.havraaPay > 0) {
     rows.push([`דמי הבראה חודשיים (${payroll.havraa.days} ימים)`, payroll.totals.havraaPay.toFixed(2)]);
   }
@@ -662,18 +676,25 @@ function openShiftModal(existing = null) {
           ...existing,
           useCustomRate: Boolean(existingCustomRate),
           customHourlyRate: existingCustomRate,
+          usedCompanyShuttle:
+            existing.usedCompanyShuttle === true
+              ? true
+              : existing.usedCompanyShuttle === false
+                ? false
+                : null,
           preferredWorkEligible: existing.preferredWorkEligible !== false,
         }
       : {
           id: null,
           date: todayStr,
           startTime: isSecurity ? '07:00' : '08:00',
-          endTime: isSecurity ? '15:00' : '17:06',
+          endTime: isSecurity ? '16:00' : '17:06',
           breakMinutes: isSecurity ? Number(s.defaultBreakMinutes || 0) : Number(s.defaultBreakMinutes || 30),
           breakPaid: Boolean(s.breakPaid),
           dayType: 'regular',
           useCustomRate: false,
           customHourlyRate: '',
+          usedCompanyShuttle: null,
           preferredWorkEligible: true,
           note: '',
         },
@@ -923,7 +944,14 @@ function renderDashboardView() {
                    <span>ניכויים: ${formatCurrencyILS(net.totalDeductions)} (${net.effectiveDeductionPct}%)</span>`
                 : `<span>נטו בבנק: <strong>${formatCurrencyILS(net.netSalary)}</strong></span>
                    <span>עבודה: ${formatCurrencyILS(t.workPay)}</span>
-                   ${t.travelPay > 0 ? `<span>נסיעות: ${formatCurrencyILS(t.travelPay)}</span>` : ''}
+                   ${t.globalOvertimePay > 0 ? `<span>ש"נ גלובלי: ${formatCurrencyILS(t.globalOvertimePay)}</span>` : ''}
+                   ${
+                     t.travelPay > 0
+                       ? `<span>נסיעות: ${formatCurrencyILS(t.travelPay)}${t.shuttleDaysCount > 0 ? ` (${t.travelDaysWorked} ימ׳)` : ''}</span>`
+                       : t.shuttleDaysCount > 0
+                         ? `<span>הסעת חברה (${t.shuttleDaysCount} ימ׳ · 0 ₪ נסיעות)</span>`
+                         : ''
+                   }
                    ${t.havraaPay > 0 ? `<span>הבראה: ${formatCurrencyILS(t.havraaPay)}</span>` : ''}`
             }
           </div>
@@ -1131,7 +1159,7 @@ function renderUnifiedAnalyticsCard(payroll) {
       <div class="payslip-grid" id="net-payslip-card">
         <div class="payslip-summary-box tabular">
           <div>
-            <div class="kpi-label">שכר נטו משוער לחשבון הבנק</div>
+            <div class="kpi-label">שכר נטו משוער לחשבון הבנק${isSecurity ? ` · תשלום עד ה-${s.salaryPayDay || 9} לחודש` : ''}</div>
             <div class="payslip-net-amount" id="payslip-net-amount">${formatCurrencyILS(net.netSalary)}</div>
             <div class="payslip-deduction-meta" style="margin-top:4px">
               מתוך ברוטו <strong>${formatCurrencyILS(net.grossTotal)}</strong> · ניכויים: ${formatCurrencyILS(net.totalDeductions)} (${net.effectiveDeductionPct}%)
@@ -1207,7 +1235,9 @@ function renderUnifiedAnalyticsCard(payroll) {
               ? `<div class="payslip-deduction-row">
                   <div>
                     <div style="font-weight:700">קרן השתלמות (${s.khEmployeePct}% עובד)</div>
-                    <div class="payslip-deduction-meta">בסיס ${formatCurrencyILS(net.khBase)} · מעסיק <bdi class="ltr-inline">+${formatCurrencyILS(net.employerKH)}</bdi></div>
+                    <div class="payslip-deduction-meta">בסיס ${formatCurrencyILS(net.khBase)} · מעסיק <bdi class="ltr-inline">+${formatCurrencyILS(net.employerKH)}</bdi>${
+                      net.khTaxableBenefit > 0 ? ` · זקיפת שווי ${formatCurrencyILS(net.khTaxableBenefit)}` : ''
+                    }</div>
                   </div>
                   <strong><bdi class="ltr-inline">-${formatCurrencyILS(net.khEmployee)}</bdi></strong>
                 </div>`
@@ -1241,7 +1271,9 @@ function renderUnifiedAnalyticsCard(payroll) {
                 return `
                 <div class="week-row">
                   <div class="week-row-head">
-                    <span>שבוע <bdi class="ltr-inline">${formatShortHebDate(w.weekKey)} – ${formatShortHebDate(w.weekEndYMD)}</bdi></span>
+                    <span>שבוע <bdi class="ltr-inline">${formatShortHebDate(w.weekKey)} – ${formatShortHebDate(w.weekEndYMD)}</bdi>${
+                      isSecurity && Number(s.minWeeklyShifts || 0) > 0 ? ` · ${w.shiftCount}/${Number(s.minWeeklyShifts)} משמ׳` : ''
+                    }</span>
                     <span>${formatMinutesToHM(w.totalMinutes)} ש׳ ${w.totalOtMinutes > 0 ? `(${formatMinutesToHM(w.totalOtMinutes)} נוספות)` : ''} · ${formatCurrencyILS(w.totalPay)}</span>
                   </div>
                   <div class="week-bar-track">
@@ -1313,8 +1345,16 @@ function renderShiftCard(shift) {
       : '';
 
   const isOptedOutPreferred = shift.preferredWorkEligible === false;
+  const globalShuttle = Boolean(normalizeSettings(state.settings).useCompanyShuttle);
+  const shuttleTag =
+    shift.usedCompanyShuttle === true
+      ? [{ label: 'הסעת חברה (0 ₪ נסיעות)', tone: 'neutral' }]
+      : shift.usedCompanyShuttle === false && globalShuttle
+        ? [{ label: 'הגעה עצמאית (נסיעות)', tone: 'neutral' }]
+        : [];
   const displayTags = [
     ...(shift.tags || []),
+    ...shuttleTag,
     ...(isOptedOutPreferred ? [{ label: 'לא נספר למועדפת', tone: 'neutral' }] : []),
   ];
 
@@ -1404,12 +1444,17 @@ function renderSettingsView() {
   const havraaDays = getSecurityHavraaDays(s.securitySeniorityYears);
   const fullMonthlyHavraa = Math.round(((havraaDays * SECURITY_SECTOR_LAW_2026.HAVRAA_DAILY_RATE) / 12) * 100) / 100;
 
-  const needsSecuritySync =
+  const needsContractSync =
     isSecurity &&
     (Math.abs(Number(s.pensionEmployeePct) - 7.0) > 0.01 ||
       Math.abs(Number(s.pensionEmployerPct) - 7.5) > 0.01 ||
       Math.abs(Number(s.severancePct) - 8.33) > 0.05 ||
-      !s.enableKerenHishtalmut);
+      !s.enableKerenHishtalmut ||
+      (s.securityKhBaseMode || 'actual_base') !== 'actual_base' ||
+      Boolean(s.khCapToExempt) !== false ||
+      s.employmentStartDate !== '2026-12-27' ||
+      Number(s.salaryPayDay || 9) !== 9 ||
+      Number(s.minWeeklyShifts || 5) !== 5);
 
   const activeTier =
     SECURITY_SECTOR_LAW_2026.HAVRAA_SENIORITY_TIERS.find(
@@ -1423,7 +1468,7 @@ function renderSettingsView() {
         <div class="card-header">
           <div>
             <h2>ענף תעסוקה וחוקי ענף השמירה והאבטחה</h2>
-            <div class="card-subtitle">בחר בין צווי ההרחבה בענף השמירה והאבטחה (ברירת מחדל) לבין חוקי העבודה הכלליים במשק</div>
+            <div class="card-subtitle">בחר בין צווי ההרחבה ותנאי הסכם האבטחה (ברירת מחדל) לבין חוקי העבודה הכלליים במשק</div>
           </div>
           <span class="tag-pill ${isSecurity ? 'primary' : 'neutral'}">
             ${isSecurity ? 'ענף השמירה והאבטחה · 2026–2027' : 'עובד כללי במשק'}
@@ -1471,7 +1516,21 @@ function renderSettingsView() {
                     `<option value="${tier.sampleYear}" ${activeTier.id === tier.id ? 'selected' : ''}>${escapeHtml(tier.label)}</option>`,
                 ).join('')}
               </select>
-              <span class="field-hint">משולם יחסית לשעות הרגילות (עד 182 ש׳) ונכלל בבסיס הפנסיה וקרן ההשתלמות.</span>
+              <span class="field-hint">משולם יחסית לשעות הרגילות (עד 182 ש׳) ונכלל בבסיס הפנסיה וקרן ההשתלמות (סעיף 36).</span>
+            </div>
+          </div>
+
+          <div class="field-row-2">
+            <div class="field-group">
+              <label class="field-label" for="input-employment-start">תאריך תחילת עבודה בהסכם</label>
+              <input id="input-employment-start" class="m3-input tabular" type="date" value="${escapeHtml(s.employmentStartDate || '')}" data-setting-input="employmentStartDate" />
+              <span class="field-hint">פנסיה לאחר חודש (סעיף 18) וקה״ש לאחר חודשיים (סעיף 24) — רטרו מיום 1.</span>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="input-min-weekly-shifts">יעד משמרות שבועי בהסכם (סעיף 26)</label>
+              <input id="input-min-weekly-shifts" class="m3-input tabular" type="number" min="1" max="7" step="1" value="${Number(s.minWeeklyShifts || 5)}" data-setting-input="minWeeklyShifts" />
+              <span class="field-hint">משמרת תקנית 9 שעות · תשלום שכר חודשי עד ה-${s.salaryPayDay || 9} לחודש (סעיף 15).</span>
             </div>
           </div>
 
@@ -1494,13 +1553,13 @@ function renderSettingsView() {
           </div>
 
           ${
-            needsSecuritySync
+            needsContractSync
               ? `
             <div class="security-sync-strip">
-              <span>זיהינו שהגדרות הפנסיה/קה"ש השמורות שלך שונות משיעורי צו ההרחבה באבטחה (7% עובד · 7.5% מעסיק · 8.33% פיצויים + קה"ש חובה).</span>
-              <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="sync-security-rates">
+              <span>ההגדרות השמורות שונות מתנאי הסכם העבודה החתום (קה"ש על שכר יסוד+הבראה ללא תקרה · 7%/7.5%/8.33% פנסיה · תחילת עבודה 27.12.2026).</span>
+              <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="apply-contract-preset" id="btn-apply-contract-preset">
                 <span class="icon">${ICONS.shield}</span>
-                <span>החל שיעורי צו אבטחה</span>
+                <span>החל תנאי הסכם העבודה</span>
               </button>
             </div>`
               : ''
@@ -1567,11 +1626,19 @@ function renderSettingsView() {
             : ''
         }
 
-        <div class="field-row-2">
+        <div class="m3-switch-row">
+          <div>
+            <div class="field-label">הגעה בהסעות החברה כברירת מחדל (סעיף 17)</div>
+            <div class="field-hint">בהסעת חברה אין זכאות לדמי נסיעות או פנסיית נסיעות · ניתן לשנות נקודתית בכל משמרת</div>
+          </div>
+          <button type="button" class="m3-switch" role="switch" aria-checked="${s.useCompanyShuttle ? 'true' : 'false'}" data-action="toggle-setting" data-key="useCompanyShuttle" aria-label="הגעה בהסעות החברה"></button>
+        </div>
+
+        <div class="field-row-2" style="${s.useCompanyShuttle ? 'opacity:0.65' : ''}">
           <div class="field-group">
             <label class="field-label" for="input-travel-daily">דמי נסיעות ליום עבודה (₪)</label>
             <input id="input-travel-daily" class="m3-input tabular" type="number" step="0.5" min="0" value="${s.travelDaily}" data-setting-input="travelDaily" />
-            <span class="field-hint">תקרה יומית: 22.60 ₪ ליום${isSecurity ? ' · באבטחה מופרשים 5%+5% לפנסיה' : ''}</span>
+            <span class="field-hint">${s.useCompanyShuttle ? 'מושהה כברירת מחדל (הסעת חברה פעילה)' : `תקרה יומית: 22.60 ₪ ליום${isSecurity ? ' · 5%+5% פנסיה' : ''}`}</span>
           </div>
           <div class="field-group">
             <label class="field-label" for="input-travel-cap">תקרת נסיעות חודשית (₪, 0 = ללא)</label>
@@ -1579,6 +1646,17 @@ function renderSettingsView() {
             <span class="field-hint">למשל מחיר חופשי חודשי</span>
           </div>
         </div>
+
+        <details class="m3-accordion" ${Number(s.globalOvertimePay || 0) > 0 ? 'open' : ''}>
+          <summary>גמול שעות נוספות גלובליות (אופציונלי — סעיף 26)</summary>
+          <div class="m3-accordion-body">
+            <div class="field-group" style="margin-bottom:0">
+              <label class="field-label" for="input-global-ot">גמול שעות נוספות גלובלי חודשי (₪ ברוטו, 0 = לפי שעות בפועל)</label>
+              <input id="input-global-ot" class="m3-input tabular" type="number" step="50" min="0" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
+              <span class="field-hint">רלוונטי רק אם סוכם בכתב על גמול ש"נ גלובלי (סעיף 26). מתווסף לברוטו ולפנסיה (7%/7.5%/6%) בחודשים עם משמרות.</span>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- Card 2: Workweek, Rest Day & Auto Holidays -->
@@ -1724,7 +1802,11 @@ function renderSettingsView() {
         <div class="m3-switch-row" style="margin-bottom:4px">
           <div>
             <div class="field-label">קרן השתלמות (${isSecurity ? 'חובה באבטחה · ' : ''}2.5% / 7.5%)</div>
-            <div class="field-hint">תקרה פטורה ממס: 15,712 ₪/חודש</div>
+            <div class="field-hint">${
+              isSecurity && (s.securityKhBaseMode || 'actual_base') === 'actual_base'
+                ? 'סעיף 24: על שכר יסוד בפועל + הבראה (רטרו אחרי חודשיים · זקיפת שווי מעל 15,712 ₪)'
+                : 'תקרה פטורה ממס: 15,712 ₪/חודש'
+            }</div>
           </div>
           <button class="m3-switch" role="switch" aria-checked="${s.enableKerenHishtalmut ? 'true' : 'false'}" data-action="toggle-setting" data-key="enableKerenHishtalmut" aria-label="קרן השתלמות"></button>
         </div>
@@ -1744,8 +1826,8 @@ function renderSettingsView() {
                          ? `<div class="field-group">
                               <label class="field-label" for="select-security-kh-base">בסיס קה"ש (אבטחה)</label>
                               <select id="select-security-kh-base" class="m3-select" data-setting-input="securityKhBaseMode" ${!s.enableKerenHishtalmut ? 'disabled' : ''}>
-                                <option value="min_wage" ${(s.securityKhBaseMode || 'min_wage') === 'min_wage' ? 'selected' : ''}>מינימום 35.40 ₪ + הבראה (צו 2022)</option>
-                                <option value="actual_base" ${s.securityKhBaseMode === 'actual_base' ? 'selected' : ''}>יסוד בפועל + הבראה (מיטיב)</option>
+                                <option value="actual_base" ${(s.securityKhBaseMode || 'actual_base') === 'actual_base' ? 'selected' : ''}>יסוד בפועל + הבראה (הסכם · סעיף 24)</option>
+                                <option value="min_wage" ${s.securityKhBaseMode === 'min_wage' ? 'selected' : ''}>מינימום 35.40 ₪ + הבראה (צו 2022)</option>
                               </select>
                             </div>`
                          : `<div class="field-group">
@@ -1994,10 +2076,11 @@ function renderShiftModal(shift) {
 
   const templatesHtml = isSecurity
     ? `
-      <button type="button" class="m3-chip" data-action="apply-template" data-start="07:00" data-end="15:00" data-break="0">בוקר <bdi class="ltr-inline">07:00–15:00</bdi></button>
-      <button type="button" class="m3-chip" data-action="apply-template" data-start="15:00" data-end="23:00" data-break="0">צהריים <bdi class="ltr-inline">15:00–23:00</bdi></button>
-      <button type="button" class="m3-chip" data-action="apply-template" data-start="23:00" data-end="07:00" data-break="0">לילה <bdi class="ltr-inline">23:00–07:00</bdi></button>
-      <button type="button" class="m3-chip" data-action="apply-template" data-start="07:00" data-end="19:00" data-break="0">12 ש׳ <bdi class="ltr-inline">07:00–19:00</bdi></button>
+      <button type="button" class="m3-chip" data-action="apply-template" data-start="07:00" data-end="16:00" data-break="0">בוקר 9ש׳ <bdi class="ltr-inline">07:00–16:00</bdi></button>
+      <button type="button" class="m3-chip" data-action="apply-template" data-start="15:00" data-end="00:00" data-break="0">צהריים 9ש׳ <bdi class="ltr-inline">15:00–00:00</bdi></button>
+      <button type="button" class="m3-chip" data-action="apply-template" data-start="22:00" data-end="07:00" data-break="0">לילה 9ש׳ <bdi class="ltr-inline">22:00–07:00</bdi></button>
+      <button type="button" class="m3-chip" data-action="apply-template" data-start="07:00" data-end="15:00" data-break="0">8ש׳ <bdi class="ltr-inline">07:00–15:00</bdi></button>
+      <button type="button" class="m3-chip" data-action="apply-template" data-start="07:00" data-end="19:00" data-break="0">12ש׳ <bdi class="ltr-inline">07:00–19:00</bdi></button>
     `
     : `
       <button type="button" class="m3-chip" data-action="apply-template" data-start="08:00" data-end="17:06" data-break="30">בוקר <bdi class="ltr-inline">08:00–17:06</bdi></button>
@@ -2018,7 +2101,7 @@ function renderShiftModal(shift) {
 
         <!-- Quick Shift Templates -->
         <div class="field-group">
-          <span class="field-label">${isSecurity ? 'תבניות משמרות אבטחה' : 'תבניות מהירות'}</span>
+          <span class="field-label">${isSecurity ? 'תבניות משמרות אבטחה (תקן 9 ש׳ בהסכם)' : 'תבניות מהירות'}</span>
           <div class="chip-row">
             ${templatesHtml}
           </div>
@@ -2050,16 +2133,23 @@ function renderShiftModal(shift) {
 
           ${(() => {
             const norm = normalizeSettings(state.settings);
+            const shuttleMode =
+              shift.usedCompanyShuttle === true
+                ? 'true'
+                : shift.usedCompanyShuttle === false
+                  ? 'false'
+                  : 'default';
             const hasShiftOverrides =
               Boolean(state.modal?.showAdvanced) ||
               Boolean(shift.useCustomRate) ||
+              shuttleMode !== 'default' ||
               (shift.dayType && shift.dayType !== 'regular') ||
               shift.preferredWorkEligible === false ||
               Number(shift.breakMinutes || 0) !== Number(norm.defaultBreakMinutes || 0) ||
               Boolean(shift.breakPaid) !== Boolean(norm.breakPaid);
             return `
           <details class="m3-accordion" style="margin-bottom:14px" ${hasShiftOverrides ? 'open' : ''}>
-            <summary>אפשרויות נוספות (הפסקה, שכר שונה, סיווג יום ומועדפת)</summary>
+            <summary>אפשרויות נוספות (הפסקה, שכר שונה, הסעה, סיווג יום ומועדפת)</summary>
             <div class="m3-accordion-body">
               <div class="field-row-2">
                 <div class="field-group">
@@ -2105,6 +2195,21 @@ function renderShiftModal(shift) {
                   </div>`
                     : ''
                 }
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">הגעה למשמרת (דמי נסיעות — סעיף 17)</label>
+                <div class="m3-btn-group" style="width:100%;justify-content:space-between" role="group" aria-label="אופן הגעה למשמרת">
+                  <button type="button" class="m3-btn-group-item ${shuttleMode === 'default' ? 'active' : ''}" style="flex:1;padding:0 6px;font-size:0.78rem" data-action="shift-company-shuttle" data-val="default">
+                    ברירת מחדל (${norm.useCompanyShuttle ? 'הסעה' : 'נסיעות'})
+                  </button>
+                  <button type="button" class="m3-btn-group-item ${shuttleMode === 'true' ? 'active' : ''}" style="flex:1;padding:0 6px;font-size:0.78rem" data-action="shift-company-shuttle" data-val="true">
+                    הסעת חברה (0 ₪)
+                  </button>
+                  <button type="button" class="m3-btn-group-item ${shuttleMode === 'false' ? 'active' : ''}" style="flex:1;padding:0 6px;font-size:0.78rem" data-action="shift-company-shuttle" data-val="false">
+                    הגעה עצמאית
+                  </button>
+                </div>
               </div>
 
               <div class="field-group">
@@ -2540,6 +2645,15 @@ document.addEventListener('click', async (e) => {
       }
       break;
 
+    case 'shift-company-shuttle':
+      if (state.modal?.type === 'shift') {
+        state.modal.showAdvanced = true;
+        const v = target.dataset.val;
+        state.modal.shift.usedCompanyShuttle = v === 'true' ? true : v === 'false' ? false : null;
+        render();
+      }
+      break;
+
     case 'shift-rate-mode':
       if (state.modal?.type === 'shift') {
         const isCustom = target.dataset.val === 'custom';
@@ -2577,17 +2691,10 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    case 'apply-contract-preset':
     case 'sync-security-rates':
-      await persistSettings({
-        pensionEmployeePct: SECURITY_SECTOR_PRESET.pensionEmployeePct,
-        pensionEmployerPct: SECURITY_SECTOR_PRESET.pensionEmployerPct,
-        severancePct: SECURITY_SECTOR_PRESET.severancePct,
-        enableKerenHishtalmut: true,
-        khEmployeePct: SECURITY_SECTOR_PRESET.khEmployeePct,
-        khEmployerPct: SECURITY_SECTOR_PRESET.khEmployerPct,
-        breakPaid: true,
-      });
-      showToast('שיעורי הפנסיה, הפיצויים וקה"ש סונכרנו לצו ההרחבה בענף האבטחה');
+      await persistSettings(SECURITY_CONTRACT_PRESET);
+      showToast('תנאי הסכם העבודה הוחלו ונשמרו (קה"ש יסוד+הבראה, 7%/7.5%/8.33%, תחילה 27.12.2026)');
       break;
 
     case 'setting-set': {
@@ -2708,6 +2815,9 @@ document.addEventListener('input', (e) => {
       settingKey === 'monthlyHoursDivisor' ||
       settingKey === 'securitySeniorityYears' ||
       settingKey === 'holidayEveHours' ||
+      settingKey === 'globalOvertimePay' ||
+      settingKey === 'minWeeklyShifts' ||
+      settingKey === 'salaryPayDay' ||
       settingKey === 'preferredMiluimDays' ||
       settingKey === 'preferredUnemploymentDays' ||
       settingKey === 'preferredPriorDays' ||
@@ -2737,6 +2847,9 @@ document.addEventListener('change', (e) => {
       settingKey === 'monthlyHoursDivisor' ||
       settingKey === 'securitySeniorityYears' ||
       settingKey === 'holidayEveHours' ||
+      settingKey === 'globalOvertimePay' ||
+      settingKey === 'minWeeklyShifts' ||
+      settingKey === 'salaryPayDay' ||
       settingKey === 'preferredMiluimDays' ||
       settingKey === 'preferredUnemploymentDays' ||
       settingKey === 'preferredPriorDays' ||
