@@ -282,7 +282,7 @@ export function renderPreferredWorkView(pw) {
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-prior-months">חודשים מלאים קודמים</label>
-                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="6" step="0.1" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
+                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="6" step="any" inputmode="decimal" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
               </div>
             </div>
 

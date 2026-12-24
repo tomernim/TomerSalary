@@ -1597,13 +1597,13 @@ function renderSettingsView() {
                 ${isSecurity ? `מינימום אבטחה (${activeMinWage.hourly.toFixed(2)} ₪)` : `מינימום 2026 (${activeMinWage.hourly.toFixed(2)} ₪)`}
               </button>
             </label>
-            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="0.1" min="0" value="${s.hourlyRate}" data-setting-input="hourlyRate" />
+            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.hourlyRate}" data-setting-input="hourlyRate" />
           </div>`
             : `
           <div class="field-row-2">
             <div class="field-group">
               <label class="field-label" for="input-monthly-salary">שכר חודשי ברוטו (₪)</label>
-              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="50" min="0" value="${s.monthlySalary}" data-setting-input="monthlySalary" />
+              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.monthlySalary}" data-setting-input="monthlySalary" />
             </div>
             <div class="field-group">
               <label class="field-label" for="select-divisor">מכסת שעות חודשית למשרה מלאה</label>
@@ -1638,12 +1638,12 @@ function renderSettingsView() {
         <div class="field-row-2" style="${s.useCompanyShuttle ? 'opacity:0.65' : ''}">
           <div class="field-group">
             <label class="field-label" for="input-travel-daily">דמי נסיעות ליום עבודה (₪)</label>
-            <input id="input-travel-daily" class="m3-input tabular" type="number" step="0.5" min="0" value="${s.travelDaily}" data-setting-input="travelDaily" />
+            <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.travelDaily}" data-setting-input="travelDaily" />
             <span class="field-hint">${s.useCompanyShuttle ? 'מושהה כברירת מחדל (הסעת חברה פעילה)' : `תקרה יומית: 22.60 ₪ ליום${isSecurity ? ' · 5%+5% פנסיה' : ''}`}</span>
           </div>
           <div class="field-group">
             <label class="field-label" for="input-travel-cap">תקרת נסיעות חודשית (₪, 0 = ללא)</label>
-            <input id="input-travel-cap" class="m3-input tabular" type="number" step="10" min="0" value="${s.travelMonthlyCap}" data-setting-input="travelMonthlyCap" />
+            <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.travelMonthlyCap}" data-setting-input="travelMonthlyCap" />
             <span class="field-hint">למשל מחיר חופשי חודשי</span>
           </div>
         </div>
@@ -1653,7 +1653,7 @@ function renderSettingsView() {
           <div class="m3-accordion-body">
             <div class="field-group" style="margin-bottom:0">
               <label class="field-label" for="input-global-ot">גמול שעות נוספות גלובלי חודשי (₪ ברוטו, 0 = לפי שעות בפועל)</label>
-              <input id="input-global-ot" class="m3-input tabular" type="number" step="50" min="0" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
+              <input id="input-global-ot" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
               <span class="field-hint">רלוונטי רק אם סוכם בכתב על גמול ש"נ גלובלי (סעיף 26). מתווסף לברוטו ולפנסיה (7%/7.5%/6%) בחודשים עם משמרות.</span>
             </div>
           </div>
@@ -1795,7 +1795,7 @@ function renderSettingsView() {
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="2">+2 משוחרר/ת</button>
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="1">+1 תואר</button>
           </div>
-          <input id="input-credit-points" class="m3-input tabular" type="number" step="0.25" min="0" max="25" value="${s.creditPoints}" data-setting-input="creditPoints" />
+          <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="25" value="${s.creditPoints}" data-setting-input="creditPoints" />
         </div>
 
         <div class="m3-switch-row">
@@ -1826,7 +1826,7 @@ function renderSettingsView() {
                 ? `<div class="field-row-2">
                      <div class="field-group">
                        <label class="field-label" for="input-pension-pct">אחוז עובד לפנסיה (%)</label>
-                       <input id="input-pension-pct" class="m3-input tabular" type="number" step="0.5" min="0" max="7" value="${s.pensionEmployeePct}" data-setting-input="pensionEmployeePct" />
+                       <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="7" value="${s.pensionEmployeePct}" data-setting-input="pensionEmployeePct" />
                      </div>
                      ${
                        isSecurity
@@ -1905,11 +1905,11 @@ function renderSettingsView() {
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="input-default-break">הפסקה כברירת מחדל (דק׳)</label>
-                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="180" step="5" value="${s.defaultBreakMinutes}" data-setting-input="defaultBreakMinutes" />
+                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="180" step="1" inputmode="numeric" value="${s.defaultBreakMinutes}" data-setting-input="defaultBreakMinutes" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="input-night-bonus">תוספת הסכמית ללילה (%)</label>
-                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="100" step="5" value="${s.nightBonusPercent}" data-setting-input="nightBonusPercent" />
+                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="100" step="any" inputmode="decimal" value="${s.nightBonusPercent}" data-setting-input="nightBonusPercent" />
               </div>
             </div>
 
@@ -2161,7 +2161,7 @@ function renderShiftModal(shift) {
               <div class="field-row-2">
                 <div class="field-group">
                   <label class="field-label" for="shift-break">הפסקה (דקות)</label>
-                  <input id="shift-break" class="m3-input tabular" type="number" min="0" max="240" step="5" value="${Number(shift.breakMinutes || 0)}" data-shift-field="breakMinutes" />
+                  <input id="shift-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" value="${Number(shift.breakMinutes || 0)}" data-shift-field="breakMinutes" />
                 </div>
                 <div class="field-group">
                   <label class="field-label">סוג הפסקה</label>
@@ -2186,7 +2186,7 @@ function renderShiftModal(shift) {
                   shift.useCustomRate
                     ? `
                   <div class="custom-rate-input-wrap">
-                    <input id="shift-custom-rate" class="m3-input tabular" type="number" min="1" step="0.5" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
+                    <input id="shift-custom-rate" class="m3-input tabular" type="number" min="1" step="any" inputmode="decimal" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
                     ${
                       recentCustomRates.length > 0
                         ? `<div class="chip-row">
