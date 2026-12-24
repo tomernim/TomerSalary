@@ -193,7 +193,7 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
         <article class="law-card">
           <h3>תקן יום ושבוע עבודה (חוק כללי)</h3>
           <ul>
-            <li><strong>5 ימים פרטי (42 ש׳):</strong> 4 ימים בני 8.6 ש׳ + יום מקוצר 7.6 ש׳ = 182 ש׳ חודשיות.</li>
+            <li><strong>5 ימים פרטי (42 ש׳):</strong> תקן משמרת <strong>9 ש׳/יום</strong> (נוספות מהשעה ה-10 + שבועיות מעל 42 ש׳, פסיקת גאנם והסכם האבטחה) או 4 ימים בני 8.6 ש׳ + יום מקוצר 7.6 ש׳ = 182 ש׳ חודשיות.</li>
             <li><strong>5 ימים ציבורי (40 ש׳):</strong> 5 ימים בני 8 ש׳ = 173.33 ש׳ חודשיות.</li>
             <li><strong>שישי / ערב חג (סעיף 2):</strong> עד <strong>7 שעות</strong>; ב<strong>ערב יום כיפור</strong> (ב-5 ימים) — <strong>6 שעות</strong> בלבד.</li>
             <li><strong>משמרת לילה (סעיף 22):</strong> שעתיים+ בין 22:00–06:00 ← תקן <strong>7 ש׳</strong>; הגבלת רצף שבוע אחד מתוך שבועיים.</li>

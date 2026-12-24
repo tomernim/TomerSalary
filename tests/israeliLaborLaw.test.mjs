@@ -852,6 +852,7 @@ test('42. Security Sector Enhanced Pension & Severance Split (7%/7.5%/8.33%+6% +
 test('43. Security Sector Routine Overtime Permit: 4h daily OT, 37h/week, 74h in 4 consecutive weeks', () => {
   const secSettings = {
     employmentSector: 'security',
+    workweekType: '5_days',
     securityIncludeHavraa: false,
     hourlyRate: 45,
     travelDaily: 0,
@@ -1451,13 +1452,16 @@ test('60. Contract Clause 17: Company shuttle opt-out (global & per-shift) zeros
   assert.equal(mixed2.totals.travelPay, 22.6);
 });
 
-test('61. Contract Clause 26: Standard 9-hour day & night shifts + 5-shift weekly count', () => {
+test('61. Contract Clause 26 (5_days_9h default): 9h regular day shifts have 0 daily OT until hour 10, while 9h night shifts stay 7h + 2h @125%', () => {
+  assert.equal(DEFAULT_SETTINGS.workweekType, '5_days_9h');
+  assert.equal(SECURITY_CONTRACT_PRESET.workweekType, '5_days_9h');
+
   const weekShifts = [
-    { id: 'c1', date: '2026-12-27', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Sun 9h: 8.6h @100% + 0.4h @125%
-    { id: 'c2', date: '2026-12-28', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Mon 9h
-    { id: 'c3', date: '2026-12-29', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Tue 9h
-    { id: 'c4', date: '2026-12-30', startTime: '22:00', endTime: '07:00', dayType: 'regular' }, // Wed night 9h: 7h @100% + 2h @125%
-    { id: 'c5', date: '2026-12-31', startTime: '15:00', endTime: '00:00', dayType: 'regular' }, // Thu 9h (shortened 7.6h + 1.4h @125%)
+    { id: 'c1', date: '2026-12-27', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Sun 9h @100% (9)
+    { id: 'c2', date: '2026-12-28', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Mon 9h @100% (18)
+    { id: 'c3', date: '2026-12-29', startTime: '07:00', endTime: '16:00', dayType: 'regular' }, // Tue 9h @100% (27)
+    { id: 'c4', date: '2026-12-30', startTime: '22:00', endTime: '07:00', dayType: 'regular' }, // Wed night 9h: 7h @100% + 2h @125% (34 reg)
+    { id: 'c5', date: '2026-12-31', startTime: '15:00', endTime: '00:00', dayType: 'regular' }, // Thu 9h: 2h inside 22-00 => night shift (7h @100% + 2h @125%, 41 reg)
   ];
   const res = calculatePayroll(weekShifts, {
     ...DEFAULT_SETTINGS,
@@ -1466,10 +1470,10 @@ test('61. Contract Clause 26: Standard 9-hour day & night shifts + 5-shift weekl
     securityIncludeHavraa: false,
   });
 
-  // Sun 07:00-16:00 = 516m @100% + 24m @125% -> 860 + 50 = 910 ₪
-  assert.equal(res.shifts[0].buckets.regular100.minutes, 516);
-  assert.equal(res.shifts[0].buckets.ot125.minutes, 24);
-  assert.equal(res.shifts[0].totalPay, 910);
+  // Sun 07:00-16:00 = 540m (9h) @100%, 0 daily OT -> 900 ₪
+  assert.equal(res.shifts[0].buckets.regular100.minutes, 540);
+  assert.equal(res.shifts[0].buckets.ot125.minutes, 0);
+  assert.equal(res.shifts[0].totalPay, 900);
 
   // Wed night 22:00-07:00 = 420m @100% + 120m @125% -> 700 + 250 = 950 ₪
   assert.equal(res.shifts[3].isNightShift, true);
@@ -1548,6 +1552,74 @@ test('63. Contract Clause 26: Optional globalOvertimePay flows into gross, secur
   assert.equal(emptyMonth.totals.globalOvertimePay, 0);
   assert.equal(emptyMonth.totals.grandTotalPay, 0);
 });
+
+test('64. 5_days_9h mode (Ghanem ruling & 9h shift contract): 4x9h=0 OT, 5x9h=42h+2h@125%+1h@150%, 11h day=9h+2h@125%, Fri=7h cap', () => {
+  const cfg9h = {
+    ...DEFAULT_SETTINGS,
+    workweekType: '5_days_9h',
+    hourlyRate: 100,
+    travelDaily: 0,
+    securityIncludeHavraa: false,
+  };
+
+  // 4 regular 9h day shifts (36h total) => 0 overtime!
+  const fourDays = [
+    { id: 'd1', date: '2026-12-27', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'd2', date: '2026-12-28', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'd3', date: '2026-12-29', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+    { id: 'd4', date: '2026-12-30', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+  ];
+  const res4 = calculatePayroll(fourDays, cfg9h);
+  assert.equal(res4.totals.totalOtMinutes, 0);
+  assert.equal(res4.totals.buckets.regular100.minutes, 36 * 60);
+  assert.equal(res4.totals.workPay, 3600);
+
+  // 5 regular 9h day shifts (45h total) => 5th shift gets 6h @100% + 2h @125% + 1h @150% (weekly OT > 42h!)
+  const fiveDays = [
+    ...fourDays,
+    { id: 'd5', date: '2026-12-31', startTime: '07:00', endTime: '16:00', dayType: 'regular' },
+  ];
+  const res5 = calculatePayroll(fiveDays, cfg9h);
+  assert.equal(res5.totals.buckets.regular100.minutes, 42 * 60);
+  assert.equal(res5.totals.buckets.ot125.minutes, 2 * 60);
+  assert.equal(res5.totals.buckets.ot150.minutes, 1 * 60);
+  // 42*100 + 2*125 + 1*150 = 4,600 ₪
+  assert.equal(res5.totals.workPay, 4600);
+  assert.equal(res5.shifts[4].buckets.regular100.minutes, 6 * 60);
+  assert.equal(res5.shifts[4].buckets.ot125.minutes, 2 * 60);
+  assert.equal(res5.shifts[4].buckets.ot150.minutes, 1 * 60);
+
+  // Single 11h regular day shift => 9h @100% + 2h @125% (daily OT starts at hour 10!)
+  const sh11 = calculatePayroll(
+    [{ id: 'd11', date: '2026-12-27', startTime: '07:00', endTime: '18:00', dayType: 'regular' }],
+    cfg9h,
+  ).shifts[0];
+  assert.equal(sh11.buckets.regular100.minutes, 9 * 60);
+  assert.equal(sh11.buckets.ot125.minutes, 2 * 60);
+  assert.equal(sh11.totalPay, 1150);
+
+  // Friday 07:00-16:00 (9h before 16:00 Shabbat) => STILL 7h @100% + 2h @125% (Section 2(b))
+  const shFri = calculatePayroll(
+    [{ id: 'dfri', date: '2027-01-01', startTime: '07:00', endTime: '16:00', dayType: 'regular' }],
+    cfg9h,
+  ).shifts[0];
+  assert.equal(shFri.buckets.regular100.minutes, 7 * 60);
+  assert.equal(shFri.buckets.ot125.minutes, 2 * 60);
+  assert.equal(shFri.totalPay, 950);
+
+  // Security routine daily OT permit (max 4h daily OT): 13h (9+4) OK, 13.5h (9+4.5) warns
+  const sh13 = calculatePayroll(
+    [{ id: 'd13', date: '2026-12-27', startTime: '07:00', endTime: '20:00', dayType: 'regular' }],
+    cfg9h,
+  );
+  assert.equal(sh13.shifts[0].overSecurityDailyLimit, false);
+  const sh135 = calculatePayroll(
+    [{ id: 'd135', date: '2026-12-27', startTime: '07:00', endTime: '20:30', dayType: 'regular' }],
+    cfg9h,
+  );
+  assert.equal(sh135.shifts[0].overSecurityDailyLimit, true);
+});
+
 
 
 

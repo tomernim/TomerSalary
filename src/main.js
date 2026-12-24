@@ -1446,7 +1446,8 @@ function renderSettingsView() {
 
   const needsContractSync =
     isSecurity &&
-    (Math.abs(Number(s.pensionEmployeePct) - 7.0) > 0.01 ||
+    (s.workweekType !== '5_days_9h' ||
+      Math.abs(Number(s.pensionEmployeePct) - 7.0) > 0.01 ||
       Math.abs(Number(s.pensionEmployerPct) - 7.5) > 0.01 ||
       Math.abs(Number(s.severancePct) - 8.33) > 0.05 ||
       !s.enableKerenHishtalmut ||
@@ -1670,11 +1671,17 @@ function renderSettingsView() {
 
         <div class="field-group">
           <label class="field-label">מתכונת שבוע העבודה</label>
-          <div class="m3-btn-group" role="group">
-            <button class="m3-btn-group-item ${s.workweekType === '5_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days">5 ימים · 42ש׳</button>
+          <div class="m3-btn-group" role="group" style="flex-wrap:wrap">
+            <button class="m3-btn-group-item ${s.workweekType === '5_days_9h' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days_9h">5 ימים · 9ש׳/יום (42ש׳)</button>
+            <button class="m3-btn-group-item ${s.workweekType === '5_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days">5 ימים · 8.6/7.6ש׳</button>
             <button class="m3-btn-group-item ${s.workweekType === '5_days_40h' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days_40h">ציבורי · 40ש׳</button>
             <button class="m3-btn-group-item ${s.workweekType === '6_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="6_days">6 ימים · 42ש׳</button>
           </div>
+          ${
+            s.workweekType === '5_days_9h'
+              ? `<span class="field-hint">במשמרת יום רגילה נוספות מהשעה ה-10 (מעל 9ש׳) + נוספות שבועיות מעל 42ש׳ · לילה, שישי וערב חג בתקן 7ש׳.</span>`
+              : ''
+          }
         </div>
 
         ${

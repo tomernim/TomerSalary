@@ -48,6 +48,7 @@ export const ISRAEL_LABOR_LAW_2026 = {
   PUBLIC_WEEKLY_CAP_MIN: 40 * 60,
   DAILY_5DAY_REGULAR_MIN: Math.round(8.6 * 60),   // 516 min (8h 36m)
   DAILY_5DAY_SHORTENED_MIN: Math.round(7.6 * 60), // 456 min (7h 36m)
+  DAILY_5DAY_9H_MIN: 9 * 60,                      // 540 min (9h/day, 42h/week — Ghanem ruling & 9h shift contracts)
   DAILY_40H_REGULAR_MIN: 8 * 60,                  // 480 min (public sector 40h/week)
   DAILY_6DAY_REGULAR_MIN: 8 * 60,                 // 480 min
   DAILY_6DAY_EVE_MIN: 7 * 60,                     // 420 min
@@ -185,7 +186,7 @@ export const SECURITY_ROLES = [
 
 export const SECURITY_SECTOR_PRESET = {
   employmentSector: 'security',
-  workweekType: '5_days',
+  workweekType: '5_days_9h',
   monthlyHoursDivisor: 182,
   defaultBreakMinutes: 0,
   breakPaid: true,
@@ -204,9 +205,10 @@ export const SECURITY_SECTOR_PRESET = {
 
 /**
  * One-click preset matching the signed Security Guard Employment Contract
- * (5-day 42h workweek, 9h standard shifts, min 5 shifts/week, payday 9th,
- * Section 14 pension 7%/7.5%/8.33% retro after 1m, KH 2.5%/7.5% on actual base+havraa
- * uncapped retro after 2m, start date 27.12.2026). Does not overwrite custom hourlyRate.
+ * (5-day 42h workweek, 9h standard shifts with daily OT from hour 10 + weekly OT > 42h,
+ * min 5 shifts/week, payday 9th, Section 14 pension 7%/7.5%/8.33% retro after 1m,
+ * KH 2.5%/7.5% on actual base+havraa uncapped retro after 2m, start date 27.12.2026).
+ * Does not overwrite custom hourlyRate.
  */
 export const SECURITY_CONTRACT_PRESET = {
   ...SECURITY_SECTOR_PRESET,
@@ -249,8 +251,8 @@ export const DEFAULT_SETTINGS = {
   hourlyRate: 45.0,              // Base hourly wage in NIS
   monthlySalary: 8190.0,         // Base monthly gross salary in NIS
   monthlyHoursDivisor: 182,      // 182 (42h/week private), 186 (legacy), 173.33 (public 40h)
-  workweekType: '5_days',        // '5_days' | '5_days_40h' | '6_days'
-  shortenedDay: 4,               // 0=Sun .. 4=Thu (default Thursday)
+  workweekType: '5_days_9h',     // '5_days_9h' | '5_days' | '5_days_40h' | '6_days'
+  shortenedDay: 4,               // 0=Sun .. 4=Thu (default Thursday; used in '5_days' 8.6/7.6 mode)
   restDay: 'saturday',           // 'saturday' | 'friday' | 'sunday'
   shabbatTimeMode: 'auto',       // 'auto' (dynamic by city & date) | 'manual' (fixed shabbatStart/shabbatEnd)
   city: 'tel_aviv',              // Israeli city ID for dynamic candle lighting & nightfall
@@ -311,7 +313,12 @@ export function getWorkweekConfig(settings = {}) {
     weeklyCapHours: ISRAEL_LABOR_LAW_2026.WEEKLY_CAP_HOURS,
     weeklyCapMin: ISRAEL_LABOR_LAW_2026.WEEKLY_CAP_MIN,
     monthlyHours: ISRAEL_LABOR_LAW_2026.FULL_TIME_MONTHLY_HOURS,
-    label: settings.workweekType === '6_days' ? '42 שעות/שבוע (6 ימים)' : '42 שעות/שבוע (5 ימים)',
+    label:
+      settings.workweekType === '6_days'
+        ? '42 שעות/שבוע (6 ימים)'
+        : settings.workweekType === '5_days_9h'
+          ? '42 שעות/שבוע (5 ימים · תקן 9ש׳/יום)'
+          : '42 שעות/שבוע (5 ימים · 8.6/7.6ש׳)',
   };
 }
 
@@ -588,6 +595,11 @@ export function getDailyThresholdMinutes(shift, dayOfWeek, isNightShift, autoHol
 
   if (settings.workweekType === '5_days_40h') {
     return ISRAEL_LABOR_LAW_2026.DAILY_40H_REGULAR_MIN; // 8h (40h = 5 * 8h)
+  }
+
+  if (settings.workweekType === '5_days_9h') {
+    // 5-day 42h workweek with 9h regular daily threshold (daily OT from hour 10 + weekly OT > 42h)
+    return ISRAEL_LABOR_LAW_2026.DAILY_5DAY_9H_MIN; // 9h (540m)
   }
 
   // 5-day workweek (42h = 4 * 8.6h + 1 * 7.6h)
