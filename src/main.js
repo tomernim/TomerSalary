@@ -136,6 +136,22 @@ function escapeHtml(str) {
     .replaceAll("'", '&#39;');
 }
 
+function safeHttpsUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return '';
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function csvSafeCell(val) {
+  const raw = String(val ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw.trimStart()) ? `'${raw}` : raw;
+  return `"${neutralized.replaceAll('"', '""')}"`;
+}
+
 function showToast(message) {
   state.toast = message;
   clearTimeout(toastTimer);
@@ -595,10 +611,10 @@ function exportMonthCSV() {
 
   for (const s of payroll.shifts) {
     rows.push([
-      s.date,
-      HEBREW_DAYS_FULL[s.dateInfo.dayOfWeek],
-      s.startTime,
-      s.endTime,
+      csvSafeCell(s.date),
+      csvSafeCell(HEBREW_DAYS_FULL[s.dateInfo.dayOfWeek]),
+      csvSafeCell(s.startTime),
+      csvSafeCell(s.endTime),
       s.unpaidBreakMin,
       (s.netMinutes / 60).toFixed(2),
       s.baseHourlyRate.toFixed(2),
@@ -608,15 +624,15 @@ function exportMonthCSV() {
       (s.buckets.rest150.minutes / 60).toFixed(2),
       (s.buckets.rest175.minutes / 60).toFixed(2),
       (s.buckets.rest200.minutes / 60).toFixed(2),
-      `"${(s.detectedHolidayNames || []).join(' / ')}"`,
+      csvSafeCell((s.detectedHolidayNames || []).join(' / ')),
       s.totalPay.toFixed(2),
-      `"${String(s.note || '').replaceAll('"', '""')}"`,
+      csvSafeCell(s.note || ''),
     ]);
   }
 
   rows.push([]);
-  rows.push([`סיכום חודשי (${state.viewYear})`, `${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}`]);
-  rows.push(['ענף תעסוקה', isSecurity ? `ענף השמירה והאבטחה (${payroll.activeMinWage.roleName})` : 'עובד כללי במשק']);
+  rows.push([csvSafeCell(`סיכום חודשי (${state.viewYear})`), csvSafeCell(`${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}`)]);
+  rows.push(['ענף תעסוקה', csvSafeCell(isSecurity ? `ענף השמירה והאבטחה (${payroll.activeMinWage.roleName})` : 'עובד כללי במשק')]);
   rows.push(['שכר בסיס שעתי', payroll.baseHourlyRate.toFixed(2)]);
   rows.push(['סה"כ שכר עבודה', payroll.totals.workPay.toFixed(2)]);
   if (payroll.totals.globalOvertimePay > 0) {
@@ -804,10 +820,11 @@ function renderTopBar() {
   } else if (state.user) {
     const displayName = state.user.displayName || state.user.email?.split('@')[0] || 'משתמש מחובר';
     const initial = displayName.charAt(0).toUpperCase();
+    const safePhoto = safeHttpsUrl(state.user.photoURL);
     authChipHtml = `
       <button class="auth-chip" data-action="open-auth" data-mode="account" id="btn-auth-status">
         <span class="auth-avatar">
-          ${state.user.photoURL ? `<img src="${escapeHtml(state.user.photoURL)}" alt="" />` : escapeHtml(initial)}
+          ${safePhoto ? `<img src="${escapeHtml(safePhoto)}" alt="" referrerpolicy="no-referrer" />` : escapeHtml(initial)}
         </span>
         <span class="auth-chip-text">
           <span class="auth-chip-name">${escapeHtml(displayName)}</span>
@@ -1159,7 +1176,7 @@ function renderUnifiedAnalyticsCard(payroll) {
       <div class="payslip-grid" id="net-payslip-card">
         <div class="payslip-summary-box tabular">
           <div>
-            <div class="kpi-label">שכר נטו משוער לחשבון הבנק${isSecurity ? ` · תשלום עד ה-${s.salaryPayDay || 9} לחודש` : ''}</div>
+            <div class="kpi-label">שכר נטו משוער לחשבון הבנק${isSecurity ? ` · תשלום עד ה-${escapeHtml(s.salaryPayDay || 9)} לחודש` : ''}</div>
             <div class="payslip-net-amount" id="payslip-net-amount">${formatCurrencyILS(net.netSalary)}</div>
             <div class="payslip-deduction-meta" style="margin-top:4px">
               מתוך ברוטו <strong>${formatCurrencyILS(net.grossTotal)}</strong> · ניכויים: ${formatCurrencyILS(net.totalDeductions)} (${net.effectiveDeductionPct}%)
@@ -1204,7 +1221,7 @@ function renderUnifiedAnalyticsCard(payroll) {
             <div>
               <div style="font-weight:700">מס הכנסה (מדרגה ${Math.round(net.marginalTaxRate * 100)}%)</div>
               <div class="payslip-deduction-meta">
-                ${s.creditPoints} נק׳ זיכוי (<bdi class="ltr-inline">-${formatCurrencyILS(net.creditPointsValue)}</bdi>)${
+                ${escapeHtml(s.creditPoints)} נק׳ זיכוי (<bdi class="ltr-inline">-${formatCurrencyILS(net.creditPointsValue)}</bdi>)${
                   net.pensionTaxCredit45a > 0 ? ` · פנסיה 45א (<bdi class="ltr-inline">-${formatCurrencyILS(net.pensionTaxCredit45a)}</bdi>)` : ''
                 }
               </div>
@@ -1224,7 +1241,7 @@ function renderUnifiedAnalyticsCard(payroll) {
 
           <div class="payslip-deduction-row" style="${!s.enablePension ? 'opacity:0.55' : ''}">
             <div>
-              <div style="font-weight:700">פנסיה (${s.enablePension ? `${s.pensionEmployeePct}%` : 'כבוי'})</div>
+              <div style="font-weight:700">פנסיה (${s.enablePension ? `${escapeHtml(s.pensionEmployeePct)}%` : 'כבוי'})</div>
               <div class="payslip-deduction-meta">שכר קובע: ${formatCurrencyILS(net.pensionBase)}</div>
             </div>
             <strong>${net.pensionEmployee > 0 ? `<bdi class="ltr-inline">-${formatCurrencyILS(net.pensionEmployee)}</bdi>` : formatCurrencyILS(0)}</strong>
@@ -1234,7 +1251,7 @@ function renderUnifiedAnalyticsCard(payroll) {
             s.enableKerenHishtalmut
               ? `<div class="payslip-deduction-row">
                   <div>
-                    <div style="font-weight:700">קרן השתלמות (${s.khEmployeePct}% עובד)</div>
+                    <div style="font-weight:700">קרן השתלמות (${escapeHtml(s.khEmployeePct)}% עובד)</div>
                     <div class="payslip-deduction-meta">בסיס ${formatCurrencyILS(net.khBase)} · מעסיק <bdi class="ltr-inline">+${formatCurrencyILS(net.employerKH)}</bdi>${
                       net.khTaxableBenefit > 0 ? ` · זקיפת שווי ${formatCurrencyILS(net.khTaxableBenefit)}` : ''
                     }</div>
@@ -1531,7 +1548,7 @@ function renderSettingsView() {
             <div class="field-group">
               <label class="field-label" for="input-min-weekly-shifts">יעד משמרות שבועי בהסכם (סעיף 26)</label>
               <input id="input-min-weekly-shifts" class="m3-input tabular" type="number" min="1" max="7" step="1" value="${Number(s.minWeeklyShifts || 5)}" data-setting-input="minWeeklyShifts" />
-              <span class="field-hint">משמרת תקנית 9 שעות · תשלום שכר חודשי עד ה-${s.salaryPayDay || 9} לחודש (סעיף 15).</span>
+              <span class="field-hint">משמרת תקנית 9 שעות · תשלום שכר חודשי עד ה-${escapeHtml(s.salaryPayDay || 9)} לחודש (סעיף 15).</span>
             </div>
           </div>
 
@@ -1597,13 +1614,13 @@ function renderSettingsView() {
                 ${isSecurity ? `מינימום אבטחה (${activeMinWage.hourly.toFixed(2)} ₪)` : `מינימום 2026 (${activeMinWage.hourly.toFixed(2)} ₪)`}
               </button>
             </label>
-            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.hourlyRate}" data-setting-input="hourlyRate" />
+            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${escapeHtml(s.hourlyRate)}" data-setting-input="hourlyRate" />
           </div>`
             : `
           <div class="field-row-2">
             <div class="field-group">
               <label class="field-label" for="input-monthly-salary">שכר חודשי ברוטו (₪)</label>
-              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.monthlySalary}" data-setting-input="monthlySalary" />
+              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${escapeHtml(s.monthlySalary)}" data-setting-input="monthlySalary" />
             </div>
             <div class="field-group">
               <label class="field-label" for="select-divisor">מכסת שעות חודשית למשרה מלאה</label>
@@ -1638,12 +1655,12 @@ function renderSettingsView() {
         <div class="field-row-2" style="${s.useCompanyShuttle ? 'opacity:0.65' : ''}">
           <div class="field-group">
             <label class="field-label" for="input-travel-daily">דמי נסיעות ליום עבודה (₪)</label>
-            <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.travelDaily}" data-setting-input="travelDaily" />
+            <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
             <span class="field-hint">${s.useCompanyShuttle ? 'מושהה כברירת מחדל (הסעת חברה פעילה)' : `תקרה יומית: 22.60 ₪ ליום${isSecurity ? ' · 5%+5% פנסיה' : ''}`}</span>
           </div>
           <div class="field-group">
             <label class="field-label" for="input-travel-cap">תקרת נסיעות חודשית (₪, 0 = ללא)</label>
-            <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${s.travelMonthlyCap}" data-setting-input="travelMonthlyCap" />
+            <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
             <span class="field-hint">למשל מחיר חופשי חודשי</span>
           </div>
         </div>
@@ -1795,7 +1812,7 @@ function renderSettingsView() {
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="2">+2 משוחרר/ת</button>
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="1">+1 תואר</button>
           </div>
-          <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="25" value="${s.creditPoints}" data-setting-input="creditPoints" />
+          <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="25" value="${escapeHtml(s.creditPoints)}" data-setting-input="creditPoints" />
         </div>
 
         <div class="m3-switch-row">
@@ -1826,7 +1843,7 @@ function renderSettingsView() {
                 ? `<div class="field-row-2">
                      <div class="field-group">
                        <label class="field-label" for="input-pension-pct">אחוז עובד לפנסיה (%)</label>
-                       <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="7" value="${s.pensionEmployeePct}" data-setting-input="pensionEmployeePct" />
+                       <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="7" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
                      </div>
                      ${
                        isSecurity
@@ -1905,11 +1922,11 @@ function renderSettingsView() {
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="input-default-break">הפסקה כברירת מחדל (דק׳)</label>
-                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="180" step="1" inputmode="numeric" value="${s.defaultBreakMinutes}" data-setting-input="defaultBreakMinutes" />
+                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="180" step="1" inputmode="numeric" value="${escapeHtml(s.defaultBreakMinutes)}" data-setting-input="defaultBreakMinutes" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="input-night-bonus">תוספת הסכמית ללילה (%)</label>
-                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="100" step="any" inputmode="decimal" value="${s.nightBonusPercent}" data-setting-input="nightBonusPercent" />
+                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="100" step="any" inputmode="decimal" value="${escapeHtml(s.nightBonusPercent)}" data-setting-input="nightBonusPercent" />
               </div>
             </div>
 
@@ -2312,6 +2329,7 @@ function renderAuthModal(mode) {
 
   if (state.user && mode !== 'config') {
     const u = state.user;
+    const safePhoto = safeHttpsUrl(u.photoURL);
     return `
       <div class="modal-backdrop" data-action="close-modal-backdrop">
         <div class="modal-sheet" role="dialog" aria-modal="true">
@@ -2322,7 +2340,7 @@ function renderAuthModal(mode) {
 
           <div style="display:flex;align-items:center;gap:14px;padding:16px;border-radius:20px;background:var(--md-surface-low);margin-bottom:16px">
             <span class="auth-avatar" style="width:48px;height:48px;font-size:1.2rem">
-              ${u.photoURL ? `<img src="${escapeHtml(u.photoURL)}" alt="" />` : escapeHtml((u.displayName || u.email || 'U').charAt(0).toUpperCase())}
+              ${safePhoto ? `<img src="${escapeHtml(safePhoto)}" alt="" referrerpolicy="no-referrer" />` : escapeHtml((u.displayName || u.email || 'U').charAt(0).toUpperCase())}
             </span>
             <div>
               <div style="font-weight:800;font-size:1.05rem">${escapeHtml(u.displayName || 'משתמש Firebase')}</div>

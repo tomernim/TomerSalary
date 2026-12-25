@@ -1,10 +1,400 @@
 rules_version = '2';
 
+// ===============================================================
+// Assumed Data Model — TomerSalary (Single-Owner Personal App)
+// ===============================================================
+//
+// Access Model:
+//   Single-owner personal payroll & shift tracking application.
+//   Only the verified Google account owner (`148tomer@gmail.com`)
+//   operating strictly within their own `/users/{userId}` namespace
+//   (`request.auth.uid == userId`) is authorized. All other users,
+//   unverified accounts, and unlisted paths are denied by default.
+//
+// Document: /users/{userId}/meta/settings
+//   Written via partial merge patches (`setDoc(..., { merge: true })`).
+//   All 57 application settings fields are optional on both create and
+//   update; only `updatedAt` (server timestamp) is required.
+//   Fields (58 allowed total):
+//     - updatedAt: timestamp (required, == request.time)
+//     - employmentSector: string (optional, enum: 'security' | 'general')
+//     - securityRole: string (optional, enum: SECURITY_ROLES)
+//     - securityWeekend36h: bool (optional)
+//     - securityIncludeHavraa: bool (optional)
+//     - securitySeniorityYears: number (optional, 0..100)
+//     - employmentStartDate: string (optional, '' or YYYY-MM-DD)
+//     - salaryPayDay: number (optional, 1..31)
+//     - minWeeklyShifts: number (optional, 0..7)
+//     - useCompanyShuttle: bool (optional)
+//     - globalOvertimePay: number (optional, 0..1000000)
+//     - isManualLabor: bool (optional)
+//     - wageType: string (optional, enum: 'hourly' | 'monthly')
+//     - hourlyRate: number (optional, 0..100000)
+//     - monthlySalary: number (optional, 0..10000000)
+//     - monthlyHoursDivisor: number (optional, 1..744)
+//     - workweekType: string (optional, enum: '5_days_9h' | '5_days' | '5_days_40h' | '6_days')
+//     - shortenedDay: number (optional, 0..6)
+//     - restDay: string (optional, enum: 'saturday' | 'friday' | 'sunday')
+//     - shabbatTimeMode: string (optional, enum: 'auto' | 'manual')
+//     - city: string (optional, enum: 28 ISRAEL_CITIES IDs)
+//     - shabbatStart: string (optional, '' or HH:MM)
+//     - shabbatEnd: string (optional, '' or HH:MM)
+//     - holidayEveHours: number (optional, 1..12)
+//     - autoDetectHolidays: bool (optional)
+//     - defaultBreakMinutes: number (optional, 0..1440)
+//     - breakPaid: bool (optional)
+//     - autoBreakOver6h: bool (optional)
+//     - autoBreakMinutes: number (optional, 0..1440)
+//     - travelDaily: number (optional, 0..10000)
+//     - travelMonthlyCap: number (optional, 0..100000)
+//     - nightBonusPercent: number (optional, 0..200)
+//     - enforce8hRestRule: bool (optional)
+//     - themePalette: string (optional, enum: 'mediterranean' | 'citrus' | 'ocean' | 'pomegranate')
+//     - colorScheme: string (optional, enum: 'light' | 'dark')
+//     - creditPoints: number (optional, 0..50)
+//     - enablePension: bool (optional)
+//     - pensionEmployeePct: number (optional, 0..100)
+//     - pensionEmployerPct: number (optional, 0..100)
+//     - severancePct: number (optional, 0..100)
+//     - pensionBaseMode: string (optional, enum: 'regular_base' | 'all_work')
+//     - enableKerenHishtalmut: bool (optional)
+//     - khEmployeePct: number (optional, 0..100)
+//     - khEmployerPct: number (optional, 0..100)
+//     - khCapToExempt: bool (optional)
+//     - securityKhBaseMode: string (optional, enum: 'actual_base' | 'min_wage')
+//     - preferredWorkEnabled: bool (optional)
+//     - preferredServiceType: string (optional, enum: PREFERRED_SERVICE_TYPES)
+//     - preferredDischargeDate: string (optional, '' or YYYY-MM-DD)
+//     - preferredIndustry: string (optional, enum: PREFERRED_WORK_INDUSTRIES)
+//     - preferredIsClerical: bool (optional)
+//     - preferredMiluimDays: number (optional, 0..1500)
+//     - preferredUnemploymentDays: number (optional, 0..365)
+//     - preferredPriorDays: number (optional, 0..365)
+//     - preferredPriorMonths: number (optional, 0..24)
+//     - preferredPriorStartDate: string (optional, '' or YYYY-MM-DD)
+//     - preferredCount5As6: bool (optional)
+//     - preferredYear2UnemploymentEligible: bool (optional)
+//
+// Collection: /users/{userId}/shifts/{shiftId}
+//   Document ID: 1..128 chars (e.g. 'sh-<ts>-<rand>' or 'sample-<YYYY-MM>-<n>')
+//   Fields (8 required, 3 optional; 11 allowed total):
+//     - date: string (required, YYYY-MM-DD)
+//     - startTime: string (required, HH:MM)
+//     - endTime: string (required, HH:MM)
+//     - breakMinutes: number (required, 0..1440)
+//     - breakPaid: bool (required)
+//     - dayType: string (required, enum: 'regular' | 'holiday_eve' | 'holiday' | 'weekday_only' | 'shabbat')
+//     - note: string (required, 0..1000 chars)
+//     - updatedAt: timestamp (required, == request.time)
+//     - customHourlyRate: number | null (optional; if non-null, > 0 && <= 100000)
+//     - usedCompanyShuttle: bool | null (optional)
+//     - preferredWorkEligible: bool (optional)
+//
+// ===============================================================
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Each authenticated user can read and write only their own settings and shifts
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAppOwner() {
+      return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email == '148tomer@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isVerifiedAppOwner() &&
+        request.auth.uid == userId;
+    }
+
+    function isValidDate(v) {
+      return v is string &&
+        v.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidTime(v) {
+      return v is string &&
+        v.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isDateOrEmpty(v) {
+      return v is string && (v == '' || isValidDate(v));
+    }
+
+    function isTimeOrEmpty(v) {
+      return v is string && (v == '' || isValidTime(v));
+    }
+
+    function isNonNeg(v, maxVal) {
+      return v is number && v >= 0 && v <= maxVal;
+    }
+
+    function isPct(v) {
+      return v is number && v >= 0 && v <= 100;
+    }
+
+    function inRange(v, minVal, maxVal) {
+      return v is number && v >= minVal && v <= maxVal;
+    }
+
+    // ===============================================================
+    // Domain Validators (Called in BOTH create and update)
+    // ===============================================================
+
+    function isValidSettingsDoc(data) {
+      return data.keys().hasAll(['updatedAt']) &&
+        data.keys().hasOnly([
+          'updatedAt',
+          'employmentSector',
+          'securityRole',
+          'securityWeekend36h',
+          'securityIncludeHavraa',
+          'securitySeniorityYears',
+          'employmentStartDate',
+          'salaryPayDay',
+          'minWeeklyShifts',
+          'useCompanyShuttle',
+          'globalOvertimePay',
+          'isManualLabor',
+          'wageType',
+          'hourlyRate',
+          'monthlySalary',
+          'monthlyHoursDivisor',
+          'workweekType',
+          'shortenedDay',
+          'restDay',
+          'shabbatTimeMode',
+          'city',
+          'shabbatStart',
+          'shabbatEnd',
+          'holidayEveHours',
+          'autoDetectHolidays',
+          'defaultBreakMinutes',
+          'breakPaid',
+          'autoBreakOver6h',
+          'autoBreakMinutes',
+          'travelDaily',
+          'travelMonthlyCap',
+          'nightBonusPercent',
+          'enforce8hRestRule',
+          'themePalette',
+          'colorScheme',
+          'creditPoints',
+          'enablePension',
+          'pensionEmployeePct',
+          'pensionEmployerPct',
+          'severancePct',
+          'pensionBaseMode',
+          'enableKerenHishtalmut',
+          'khEmployeePct',
+          'khEmployerPct',
+          'khCapToExempt',
+          'securityKhBaseMode',
+          'preferredWorkEnabled',
+          'preferredServiceType',
+          'preferredDischargeDate',
+          'preferredIndustry',
+          'preferredIsClerical',
+          'preferredMiluimDays',
+          'preferredUnemploymentDays',
+          'preferredPriorDays',
+          'preferredPriorMonths',
+          'preferredPriorStartDate',
+          'preferredCount5As6',
+          'preferredYear2UnemploymentEligible'
+        ]) &&
+        // Required server timestamp
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        // Optional booleans (data.get returns valid default only when key is absent; explicit null fails `is bool`)
+        data.get('securityWeekend36h', true) is bool &&
+        data.get('securityIncludeHavraa', true) is bool &&
+        data.get('useCompanyShuttle', false) is bool &&
+        data.get('isManualLabor', false) is bool &&
+        data.get('autoDetectHolidays', true) is bool &&
+        data.get('breakPaid', true) is bool &&
+        data.get('autoBreakOver6h', false) is bool &&
+        data.get('enforce8hRestRule', true) is bool &&
+        data.get('enablePension', true) is bool &&
+        data.get('enableKerenHishtalmut', true) is bool &&
+        data.get('khCapToExempt', false) is bool &&
+        data.get('preferredWorkEnabled', true) is bool &&
+        data.get('preferredIsClerical', false) is bool &&
+        data.get('preferredCount5As6', true) is bool &&
+        data.get('preferredYear2UnemploymentEligible', false) is bool &&
+        // Optional numeric fields with strict finite range bounds
+        isNonNeg(data.get('securitySeniorityYears', 1), 100) &&
+        inRange(data.get('salaryPayDay', 9), 1, 31) &&
+        isNonNeg(data.get('minWeeklyShifts', 5), 7) &&
+        isNonNeg(data.get('globalOvertimePay', 0), 1000000) &&
+        isNonNeg(data.get('hourlyRate', 45), 100000) &&
+        isNonNeg(data.get('monthlySalary', 8190), 10000000) &&
+        inRange(data.get('monthlyHoursDivisor', 182), 1, 744) &&
+        isNonNeg(data.get('shortenedDay', 4), 6) &&
+        inRange(data.get('holidayEveHours', 7), 1, 12) &&
+        isNonNeg(data.get('defaultBreakMinutes', 0), 1440) &&
+        isNonNeg(data.get('autoBreakMinutes', 30), 1440) &&
+        isNonNeg(data.get('travelDaily', 22.6), 10000) &&
+        isNonNeg(data.get('travelMonthlyCap', 0), 100000) &&
+        isNonNeg(data.get('nightBonusPercent', 0), 200) &&
+        isNonNeg(data.get('creditPoints', 2.25), 50) &&
+        isPct(data.get('pensionEmployeePct', 7)) &&
+        isPct(data.get('pensionEmployerPct', 7.5)) &&
+        isPct(data.get('severancePct', 8.33)) &&
+        isPct(data.get('khEmployeePct', 2.5)) &&
+        isPct(data.get('khEmployerPct', 7.5)) &&
+        isNonNeg(data.get('preferredMiluimDays', 0), 1500) &&
+        isNonNeg(data.get('preferredUnemploymentDays', 0), 365) &&
+        isNonNeg(data.get('preferredPriorDays', 0), 365) &&
+        isNonNeg(data.get('preferredPriorMonths', 0), 24) &&
+        // Optional enum string fields (membership in string-only list enforces string type, length, and enum value)
+        data.get('employmentSector', 'security') in ['security', 'general'] &&
+        data.get('securityRole', 'guard') in [
+          'guard',
+          'supervisor',
+          'inspector_4d',
+          'basic_6d',
+          'advanced_b_8d',
+          'advanced_a_15d',
+          'senior_20d'
+        ] &&
+        data.get('wageType', 'hourly') in ['hourly', 'monthly'] &&
+        data.get('workweekType', '5_days_9h') in ['5_days_9h', '5_days', '5_days_40h', '6_days'] &&
+        data.get('restDay', 'saturday') in ['saturday', 'friday', 'sunday'] &&
+        data.get('shabbatTimeMode', 'auto') in ['auto', 'manual'] &&
+        data.get('city', 'tel_aviv') in [
+          'tel_aviv',
+          'jerusalem',
+          'haifa',
+          'beer_sheva',
+          'rishon_lezion',
+          'petah_tikva',
+          'ashdod',
+          'netanya',
+          'holon',
+          'bnei_brak',
+          'ramat_gan',
+          'rehovot',
+          'bat_yam',
+          'herzliya',
+          'kfar_saba',
+          'raanana',
+          'modiin',
+          'beit_shemesh',
+          'ashkelon',
+          'hadera',
+          'zikhron_yaakov',
+          'tiberias',
+          'tzfat',
+          'nazareth',
+          'nahariya',
+          'kiryat_shmona',
+          'ariel',
+          'eilat'
+        ] &&
+        data.get('themePalette', 'mediterranean') in ['mediterranean', 'citrus', 'ocean', 'pomegranate'] &&
+        data.get('colorScheme', 'light') in ['light', 'dark'] &&
+        data.get('pensionBaseMode', 'regular_base') in ['regular_base', 'all_work'] &&
+        data.get('securityKhBaseMode', 'actual_base') in ['actual_base', 'min_wage'] &&
+        data.get('preferredServiceType', 'idf') in ['idf', 'national_24', 'national_marriage', 'not_eligible'] &&
+        data.get('preferredIndustry', 'hotels') in [
+          'hotels',
+          'industry',
+          'construction',
+          'gas_stations',
+          'agriculture',
+          'caregiving',
+          'security_non_eligible'
+        ] &&
+        // Optional date / time string fields (accept '' when cleared in UI or strict YYYY-MM-DD / HH:MM)
+        isDateOrEmpty(data.get('employmentStartDate', '')) &&
+        isDateOrEmpty(data.get('preferredDischargeDate', '')) &&
+        isDateOrEmpty(data.get('preferredPriorStartDate', '')) &&
+        isTimeOrEmpty(data.get('shabbatStart', '')) &&
+        isTimeOrEmpty(data.get('shabbatEnd', ''));
+    }
+
+    function isValidShiftDoc(data) {
+      return data.keys().hasAll([
+          'date',
+          'startTime',
+          'endTime',
+          'breakMinutes',
+          'breakPaid',
+          'dayType',
+          'note',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'date',
+          'startTime',
+          'endTime',
+          'breakMinutes',
+          'breakPaid',
+          'dayType',
+          'note',
+          'updatedAt',
+          'customHourlyRate',
+          'usedCompanyShuttle',
+          'preferredWorkEligible'
+        ]) &&
+        isValidDate(data.date) &&
+        isValidTime(data.startTime) &&
+        isValidTime(data.endTime) &&
+        data.breakMinutes is number &&
+        data.breakMinutes >= 0 &&
+        data.breakMinutes <= 1440 &&
+        data.breakPaid is bool &&
+        data.dayType is string &&
+        data.dayType in ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'] &&
+        data.note is string &&
+        data.note.size() <= 1000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        (!('customHourlyRate' in data) ||
+          data.customHourlyRate == null ||
+          (data.customHourlyRate is number &&
+            data.customHourlyRate > 0 &&
+            data.customHourlyRate <= 100000)) &&
+        (!('usedCompanyShuttle' in data) ||
+          data.usedCompanyShuttle == null ||
+          data.usedCompanyShuttle is bool) &&
+        (!('preferredWorkEligible' in data) ||
+          data.preferredWorkEligible is bool);
+    }
+
+    // ===============================================================
+    // Explicit Collection & Document Rules
+    // ===============================================================
+
+    match /users/{userId}/meta/settings {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create, update: if isOwner(userId) && isValidSettingsDoc(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/shifts/{shiftId} {
+      allow get, list: if isOwner(userId);
+      allow create, update: if isOwner(userId) &&
+        shiftId.size() > 0 &&
+        shiftId.size() <= 128 &&
+        isValidShiftDoc(request.resource.data);
+      allow delete: if isOwner(userId);
+    }
+
+    // Explicit catch-all deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

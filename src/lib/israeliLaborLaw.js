@@ -285,13 +285,53 @@ export const HEBREW_MONTHS = [
  * Merge user settings with sector-appropriate defaults so callers specifying
  * { employmentSector: 'general' } receive general pension/KH/break defaults unless overridden.
  */
+function coerceFiniteNumber(val, fallback) {
+  if (val === '' || val === null || val === undefined) return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 export function normalizeSettings(userSettings = {}) {
-  const sector = userSettings?.employmentSector === 'general' ? 'general' : DEFAULT_SETTINGS.employmentSector;
+  const safeInput = userSettings && typeof userSettings === 'object' ? userSettings : {};
+  const sector = safeInput.employmentSector === 'general' ? 'general' : DEFAULT_SETTINGS.employmentSector;
   const sectorBase =
     sector === 'general'
       ? { ...DEFAULT_SETTINGS, ...GENERAL_SECTOR_PRESET }
       : { ...DEFAULT_SETTINGS, ...SECURITY_SECTOR_PRESET };
-  return { ...sectorBase, ...userSettings, employmentSector: sector };
+  const merged = { ...sectorBase, ...safeInput, employmentSector: sector };
+
+  // Enforce strict numeric types so untrusted storage/Firestore data cannot inject strings into calculations or DOM
+  const numericKeys = [
+    'securitySeniorityYears',
+    'salaryPayDay',
+    'minWeeklyShifts',
+    'globalOvertimePay',
+    'hourlyRate',
+    'monthlySalary',
+    'monthlyHoursDivisor',
+    'shortenedDay',
+    'holidayEveHours',
+    'defaultBreakMinutes',
+    'autoBreakMinutes',
+    'travelDaily',
+    'travelMonthlyCap',
+    'nightBonusPercent',
+    'creditPoints',
+    'pensionEmployeePct',
+    'pensionEmployerPct',
+    'severancePct',
+    'khEmployeePct',
+    'khEmployerPct',
+    'preferredMiluimDays',
+    'preferredUnemploymentDays',
+    'preferredPriorDays',
+    'preferredPriorMonths',
+  ];
+  for (const key of numericKeys) {
+    merged[key] = coerceFiniteNumber(merged[key], sectorBase[key]);
+  }
+
+  return merged;
 }
 
 /**
