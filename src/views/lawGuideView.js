@@ -234,11 +234,11 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
   return `
     <div class="law-rates-banner">
       <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
-        <h2 style="margin:0">התעריפים שלך (${rate.toFixed(2)} ₪/ש׳ · מינימום ${activeMinWage.hourly.toFixed(2)} ₪)</h2>
-        <div class="m3-btn-group" role="tablist" aria-label="נושאי מדריך חוקי העבודה">
-          <button type="button" role="tab" aria-selected="${activeTab === 'security'}" class="m3-btn-group-item ${activeTab === 'security' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="security">ענף האבטחה</button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'holidays'}" class="m3-btn-group-item ${activeTab === 'holidays' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="holidays">לוח 9 החגים</button>
-          <button type="button" role="tab" aria-selected="${activeTab === 'general'}" class="m3-btn-group-item ${activeTab === 'general' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="general">חוק כללי ומסים</button>
+        <h2 style="margin:0">התעריפים שלך (<span class="nowrap">${rate.toFixed(2)} ₪/ש׳</span> · מינימום <span class="nowrap">${activeMinWage.hourly.toFixed(2)} ₪</span>)</h2>
+        <div class="m3-btn-group m3-btn-group-grid-3" role="tablist" aria-label="נושאי מדריך חוקי העבודה">
+          <button type="button" role="tab" id="law-tab-security" aria-controls="law-tabpanel" aria-selected="${activeTab === 'security'}" class="m3-btn-group-item ${activeTab === 'security' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="security">ענף האבטחה</button>
+          <button type="button" role="tab" id="law-tab-holidays" aria-controls="law-tabpanel" aria-selected="${activeTab === 'holidays'}" class="m3-btn-group-item ${activeTab === 'holidays' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="holidays">לוח 9 החגים</button>
+          <button type="button" role="tab" id="law-tab-general" aria-controls="law-tabpanel" aria-selected="${activeTab === 'general'}" class="m3-btn-group-item ${activeTab === 'general' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="general">חוק כללי ומסים</button>
         </div>
       </div>
       <div class="law-rate-pills tabular">
@@ -250,6 +250,8 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
       </div>
     </div>
 
-    ${tabBodyHtml}
+    <div id="law-tabpanel" role="tabpanel" aria-labelledby="law-tab-${activeTab}">
+      ${tabBodyHtml}
+    </div>
   `;
 }

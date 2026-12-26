@@ -33,6 +33,15 @@
   /* Layout */
   --rail-width: 92px;
   --topbar-height: 72px;
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --md-error: #ffb4ab;
+  --md-on-error: #690005;
+  --md-error-container: #93000a;
+  --md-on-error-container: #ffdad6;
 }
 
 /* ---------- Palette 1: Mediterranean Teal & Warm Terracotta (Default) ---------- */
@@ -321,7 +330,7 @@
 }
 
 /* ==========================================================================
-   Base Reset & Typography
+   Base Reset, Accessibility & Typography
    ========================================================================== */
 
 *, *::before, *::after {
@@ -359,6 +368,62 @@ button {
   cursor: pointer;
   border: none;
   background: transparent;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  right: 14px;
+  z-index: 200;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  padding: 10px 18px;
+  border-radius: var(--md-shape-full);
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: var(--md-elev-3);
+}
+
+.skip-link:focus {
+  top: 14px;
+}
+
+.nowrap {
+  white-space: nowrap;
+}
+
+.is-muted-row {
+  opacity: 0.72;
+}
+
+.text-primary {
+  color: var(--md-primary);
+}
+
+.text-error {
+  color: var(--md-error);
 }
 
 .tabular {
@@ -612,7 +677,8 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 14px 6px 8px;
+  padding-block: 6px;
+  padding-inline: 8px 14px;
   border-radius: var(--md-shape-full);
   background: var(--md-surface-lowest);
   border: 1px solid color-mix(in srgb, var(--md-outline-variant) 70%, transparent);
@@ -771,7 +837,7 @@ button {
 /* M3 Expressive Connected Button Group (Segmented Morphing Controls) */
 .m3-btn-group {
   display: inline-flex;
-  align-items: center;
+  align-items: stretch;
   align-self: flex-start;
   width: fit-content;
   max-width: 100%;
@@ -779,33 +845,55 @@ button {
   gap: 3px;
   background: var(--md-surface-container);
   padding: 4px;
-  border-radius: var(--md-shape-full);
+  border-radius: 22px;
+}
+
+.m3-btn-group-grid-2,
+.m3-btn-group-grid-3,
+.m3-btn-group-grid-5 {
+  display: grid;
+  width: 100%;
+  border-radius: 18px;
+}
+
+.m3-btn-group-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.m3-btn-group-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.m3-btn-group-grid-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .m3-btn-group-item {
-  height: 36px;
-  padding: 0 15px;
-  border-radius: 8px;
-  font-size: 0.86rem;
+  min-height: 36px;
+  padding: 6px 13px;
+  border-radius: 10px;
+  font-size: 0.84rem;
   font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
   color: var(--md-on-surface-variant);
   background: var(--md-surface-lowest);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   transition: border-radius var(--md-duration-med) var(--md-motion-spatial),
     background-color var(--md-duration-fast),
     color var(--md-duration-fast),
     transform var(--md-duration-fast) var(--md-motion-bouncy);
 }
 
-.m3-btn-group-item:first-child {
+.m3-btn-group:not([class*='m3-btn-group-grid-']) .m3-btn-group-item:first-child {
   border-start-start-radius: var(--md-shape-full);
   border-end-start-radius: var(--md-shape-full);
 }
 
-.m3-btn-group-item:last-child {
+.m3-btn-group:not([class*='m3-btn-group-grid-']) .m3-btn-group-item:last-child {
   border-start-end-radius: var(--md-shape-full);
   border-end-end-radius: var(--md-shape-full);
 }
@@ -818,8 +906,12 @@ button {
 .m3-btn-group-item.active {
   background: var(--md-primary);
   color: var(--md-on-primary);
-  border-radius: var(--md-shape-full);
+  border-radius: 14px;
   box-shadow: var(--md-elev-1);
+}
+
+.m3-btn-group:not([class*='m3-btn-group-grid-']) .m3-btn-group-item.active {
+  border-radius: var(--md-shape-full);
 }
 
 .m3-btn-group-item:active {
@@ -838,13 +930,13 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 15px;
+  min-height: 36px;
+  padding: 4px 14px;
   border-radius: var(--md-shape-full);
   background: var(--md-surface-lowest);
   border: 1px solid var(--md-outline-variant);
   color: var(--md-on-surface-variant);
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 600;
   transition: border-radius var(--md-duration-med) var(--md-motion-spatial),
     background-color var(--md-duration-fast),
@@ -891,6 +983,9 @@ button {
   flex-direction: column;
   justify-content: space-between;
   gap: 20px;
+}
+
+.hero-card.animate-enter {
   animation: expressiveEnter 420ms var(--md-motion-spatial) both;
 }
 
@@ -1088,7 +1183,6 @@ button {
 
 .kpi-card {
   border-radius: var(--md-shape-lg);
-  background: var(--md-surface-container-low, var(--md-surface-low));
   background: var(--md-surface-lowest);
   padding: 16px 18px;
   display: flex;
@@ -1110,6 +1204,11 @@ button {
 
 .kpi-card.tone-tertiary {
   background: color-mix(in srgb, var(--md-tertiary-container) 55%, var(--md-surface-lowest));
+}
+
+.kpi-card.tone-primary-highlight {
+  background: color-mix(in srgb, var(--md-primary-container) 75%, var(--md-surface-lowest));
+  color: var(--md-on-primary-container);
 }
 
 .kpi-label {
@@ -1859,7 +1958,7 @@ button {
   width: 24px;
   height: 24px;
   background: var(--md-on-primary);
-  transform: translate(-18px, -50%);
+  transform: translate(-15px, -50%);
 }
 
 /* Dynamic Seed Palette Swatches */
@@ -2025,20 +2124,31 @@ button {
   justify-content: center;
   padding: 14px;
   z-index: 100;
+  overscroll-behavior: contain;
   animation: fadeIn 180ms ease-out both;
+}
+
+.modal-backdrop.is-rerender,
+.modal-sheet.is-rerender {
+  animation: none !important;
 }
 
 .modal-sheet {
   width: 100%;
-  max-width: 540px;
-  max-height: 94vh;
+  max-width: 560px;
+  max-height: 92dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 30px;
   background: var(--md-surface-lowest);
   color: var(--md-on-surface);
-  padding: 20px 24px 20px;
+  padding: 20px 24px 0;
   box-shadow: var(--md-elev-3);
   animation: modalSpring 340ms var(--md-motion-spatial) both;
+}
+
+.modal-sheet-wide {
+  max-width: 660px;
 }
 
 .modal-sheet .field-group {
@@ -2094,23 +2204,17 @@ button {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 12px;
+  padding-bottom: 20px;
 }
 
-.auth-divider {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin: 16px 0;
-  color: var(--md-on-surface-variant);
-  font-size: 0.82rem;
-  font-weight: 600;
-}
-
-.auth-divider::before, .auth-divider::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: var(--md-outline-variant);
+.modal-actions-sticky {
+  position: sticky;
+  bottom: 0;
+  background: var(--md-surface-lowest);
+  padding: 12px 0 20px;
+  margin-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+  z-index: 4;
 }
 
 .error-box {
@@ -2133,7 +2237,7 @@ button {
   margin-bottom: 14px;
 }
 
-/* Snackbar Toast */
+/* Snackbar Toast + Interactive Undo Action */
 .snackbar {
   position: fixed;
   bottom: 24px;
@@ -2141,7 +2245,7 @@ button {
   z-index: 120;
   background: var(--md-inverse-surface);
   color: var(--md-inverse-on-surface);
-  padding: 12px 20px;
+  padding: 12px 18px;
   border-radius: 18px;
   font-size: 0.9rem;
   font-weight: 600;
@@ -2149,7 +2253,29 @@ button {
   display: flex;
   align-items: center;
   gap: 10px;
+  max-width: min(520px, calc(100vw - 28px));
   animation: modalSpring 300ms var(--md-motion-spatial) both;
+}
+
+.snackbar-msg {
+  flex: 1;
+}
+
+.snackbar-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  font-size: 0.84rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.snackbar-action:hover {
+  filter: brightness(1.06);
 }
 
 /* Mobile Floating Bottom Navigation Bar */
@@ -2163,31 +2289,6 @@ button {
 
 .settings-card-full {
   grid-column: 1 / -1;
-}
-
-.sector-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 13px;
-  border-radius: var(--md-shape-full);
-  background: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-  font-size: 0.8rem;
-  font-weight: 800;
-  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
-  transition: transform var(--md-duration-fast) var(--md-motion-bouncy), filter var(--md-duration-fast);
-}
-
-.sector-pill:hover {
-  transform: translateY(-1px);
-  filter: brightness(0.97);
-}
-
-.sector-pill .icon {
-  width: 15px;
-  height: 15px;
 }
 
 .law-table-wrap {
@@ -2514,7 +2615,7 @@ button {
 }
 
 .pw-criterion-dot.pending {
-  background: var(--md-surface-container-high);
+  background: var(--md-surface-high);
   color: var(--md-on-surface-variant);
 }
 
@@ -2823,10 +2924,619 @@ button {
   to { transform: rotate(360deg); }
 }
 
+/* ==========================================================================
+   New Features: Search/Sort Bar, Leave Badges, Calendar Grid, Bulk Add,
+   Custom Templates, Annual 106 Chart & Payslip Audit Diff
+   ========================================================================== */
+
+.shifts-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+}
+
+.shifts-search-sort {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 220px;
+  max-width: 380px;
+  justify-content: flex-end;
+}
+
+.search-input-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
+.search-input-wrap .icon {
+  position: absolute;
+  inset-inline-start: 11px;
+  width: 17px;
+  height: 17px;
+  color: var(--md-on-surface-variant);
+  pointer-events: none;
+}
+
+.search-input {
+  min-height: 38px;
+  padding: 6px 12px;
+  padding-inline-start: 34px;
+  font-size: 0.86rem;
+  border-radius: var(--md-shape-full);
+}
+
+/* Leave Shift Card Badges */
+.shift-date-badge.is-leave-vacation {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.shift-date-badge.is-leave-sick {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+
+.shift-date-badge.is-leave-holiday_pay {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.shift-date-badge.is-leave-miluim {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.shift-card-leave {
+  border-inline-start: 4px solid var(--md-primary);
+}
+
+/* Custom Templates Chips & Save Row */
+.template-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.template-chip-del {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.92rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.bulk-save-template-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  margin-bottom: 10px;
+}
+
+.bulk-save-template-row .m3-input {
+  flex: 1;
+}
+
+/* Monthly Calendar Grid View (לוח שנה חודשי) */
+.cal-card {
+  border-radius: 28px;
+  background: var(--md-surface-lowest);
+  padding: 16px;
+  box-shadow: var(--md-elev-1);
+}
+
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.cal-weekday-head {
+  text-align: center;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: var(--md-on-surface-variant);
+  padding: 6px 4px;
+  border-radius: 10px;
+  background: var(--md-surface-low);
+}
+
+.cal-weekday-head.is-shabbat {
+  background: color-mix(in srgb, var(--md-tertiary-container) 55%, var(--md-surface-low));
+  color: var(--md-on-tertiary-container);
+}
+
+.cal-weeks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cal-week-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cal-cell {
+  min-height: 98px;
+  border-radius: 16px;
+  background: var(--md-surface-low);
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 42%, transparent);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  transition: border-color var(--md-duration-fast), background-color var(--md-duration-fast);
+}
+
+.cal-cell:hover:not(.is-outside) {
+  border-color: var(--md-primary);
+}
+
+.cal-cell.is-outside {
+  background: transparent;
+  border-color: transparent;
+  min-height: 0;
+}
+
+.cal-cell.is-shabbat {
+  background: color-mix(in srgb, var(--md-tertiary-container) 24%, var(--md-surface-low));
+}
+
+.cal-cell.is-holiday {
+  background: color-mix(in srgb, var(--md-tertiary-container) 45%, var(--md-surface-low));
+  border-color: color-mix(in srgb, var(--md-tertiary) 45%, transparent);
+}
+
+.cal-cell.is-today {
+  border: 2px solid var(--md-primary);
+  background: color-mix(in srgb, var(--md-primary-container) 24%, var(--md-surface-lowest));
+}
+
+.cal-cell-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.cal-day-num {
+  font-family: var(--md-font-display);
+  font-weight: 800;
+  font-size: 0.86rem;
+  color: var(--md-on-surface);
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.cal-day-num:hover {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.cal-add-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--md-on-surface-variant);
+  opacity: 0.65;
+  transition: opacity var(--md-duration-fast), background-color var(--md-duration-fast);
+}
+
+.cal-add-btn .icon {
+  width: 15px;
+  height: 15px;
+}
+
+.cal-cell:hover .cal-add-btn,
+.cal-add-btn:focus-visible {
+  opacity: 1;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.cal-holiday-tag {
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 2px 5px;
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-holiday-tag.statutory {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.cal-holiday-tag.eve {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.cal-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+}
+
+.cal-chip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 6px;
+  border-radius: 8px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-align: right;
+  line-height: 1.25;
+  overflow: hidden;
+}
+
+.cal-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-chip-label-compact,
+.cal-cell-pay-compact {
+  display: none;
+}
+
+.cal-chip-hrs {
+  opacity: 0.82;
+  flex-shrink: 0;
+}
+
+.cal-chip.chip-work,
+.cal-dot.chip-work {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.cal-chip.chip-night,
+.cal-dot.chip-night {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.cal-chip.chip-rest,
+.cal-dot.chip-rest {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+}
+
+.cal-chip.chip-vacation,
+.cal-dot.chip-vacation {
+  background: color-mix(in srgb, var(--md-tier-125) 26%, var(--md-surface-lowest));
+  color: var(--md-on-surface);
+}
+
+.cal-chip.chip-sick,
+.cal-dot.chip-sick {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+}
+
+.cal-chip.chip-holiday-pay,
+.cal-dot.chip-holiday-pay {
+  background: color-mix(in srgb, var(--md-tier-150) 26%, var(--md-surface-lowest));
+  color: var(--md-on-surface);
+}
+
+.cal-chip.chip-miluim,
+.cal-dot.chip-miluim {
+  background: var(--md-surface-highest);
+  color: var(--md-on-surface);
+}
+
+.cal-cell-pay {
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--md-primary);
+  text-align: left;
+  margin-top: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.cal-week-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 12px;
+  background: var(--md-surface-container);
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+}
+
+.cal-week-badge {
+  padding: 2px 8px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-surface-lowest);
+  font-weight: 700;
+}
+
+.cal-week-badge.met {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.cal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+
+.cal-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cal-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 4px;
+  display: inline-block;
+}
+
+/* Bulk Add Mini Calendar */
+.bulk-cal-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.bulk-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bulk-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+  margin-bottom: 4px;
+}
+
+.bulk-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.bulk-cal-day {
+  position: relative;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--md-surface-low);
+  border: 1.5px solid transparent;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--md-on-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--md-duration-fast), border-color var(--md-duration-fast), transform var(--md-duration-fast);
+}
+
+.bulk-cal-day:hover {
+  background: var(--md-surface-high);
+}
+
+.bulk-cal-day.is-shabbat,
+.bulk-cal-day.is-holiday {
+  background: color-mix(in srgb, var(--md-tertiary-container) 40%, var(--md-surface-low));
+}
+
+.bulk-cal-day.selected {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  border-color: var(--md-primary);
+}
+
+.bulk-existing-dot {
+  position: absolute;
+  bottom: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--md-tertiary);
+}
+
+.bulk-cal-day.selected .bulk-existing-dot {
+  background: var(--md-on-primary);
+}
+
+/* Annual Form 106 Chart & Payslip Audit Diff */
+.annual-kpi-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.annual-chart {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+  height: 210px;
+  padding-top: 12px;
+}
+
+.annual-bar-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 4px 2px;
+  border-radius: 12px;
+  transition: background-color var(--md-duration-fast);
+}
+
+.annual-bar-col:hover {
+  background: var(--md-surface-low);
+}
+
+.annual-bar-val {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+  min-height: 14px;
+}
+
+.annual-bar-track {
+  position: relative;
+  width: 100%;
+  max-width: 34px;
+  flex: 1;
+  border-radius: 10px;
+  background: var(--md-surface-low);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.annual-bar-gross {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  background: var(--md-primary-container);
+  border-radius: 8px 8px 0 0;
+}
+
+.annual-bar-net {
+  position: relative;
+  width: 62%;
+  background: var(--md-primary);
+  border-radius: 6px 6px 0 0;
+  z-index: 1;
+}
+
+.annual-bar-lbl {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+}
+
+.clickable-row {
+  cursor: pointer;
+}
+
+.clickable-row:hover td {
+  background: color-mix(in srgb, var(--md-primary-container) 25%, transparent);
+}
+
+.audit-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border-radius: 18px;
+  background: var(--md-surface-low);
+  margin-bottom: 14px;
+  font-size: 0.86rem;
+}
+
+.audit-input {
+  min-height: 36px;
+  max-width: 132px;
+  padding: 6px 10px;
+  font-size: 0.88rem;
+}
+
+.audit-row-bold td {
+  font-weight: 800;
+  background: color-mix(in srgb, var(--md-surface-container) 60%, transparent);
+}
+
+.audit-diff-ok {
+  color: var(--md-primary);
+}
+
+.audit-diff-pos {
+  color: var(--md-secondary);
+}
+
+.audit-diff-neg {
+  color: var(--md-error);
+}
+
+/* Print-only full monthly payslip (hidden on screen) */
+.print-only-payslip {
+  display: none;
+}
+
+/* ==========================================================================
+   Reduced Motion Accessibility
+   ========================================================================== */
+
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
   *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
+    animation: none !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
   }
 }
 
@@ -2841,6 +3551,10 @@ button {
   .law-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .annual-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {
@@ -2850,23 +3564,23 @@ button {
 
   .main-content {
     margin-right: 0;
-    padding: 14px 14px 148px;
+    padding: 14px 12px calc(150px + env(safe-area-inset-bottom, 0px));
   }
 
   .mobile-nav {
     position: fixed;
-    bottom: 12px;
-    left: 12px;
-    right: 12px;
-    height: 68px;
-    border-radius: 28px;
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    left: 10px;
+    right: 10px;
+    height: 66px;
+    border-radius: 26px;
     background: var(--md-surface-lowest);
     box-shadow: var(--md-elev-3);
     border: 1px solid color-mix(in srgb, var(--md-outline-variant) 50%, transparent);
     display: flex;
     align-items: center;
     justify-content: space-around;
-    padding: 0 8px;
+    padding: 0 4px;
     z-index: 50;
   }
 
@@ -2874,16 +3588,18 @@ button {
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
     color: var(--md-on-surface-variant);
-    font-size: 0.72rem;
+    font-size: 0.67rem;
     font-weight: 700;
     flex: 1;
+    min-width: 0;
+    padding: 4px 2px;
   }
 
   .mobile-nav-pill {
-    width: 56px;
-    height: 30px;
+    width: 46px;
+    height: 28px;
     border-radius: var(--md-shape-full);
     display: flex;
     align-items: center;
@@ -2900,16 +3616,31 @@ button {
     color: var(--md-on-secondary-container);
   }
 
+  /* Compact icon-only FAB on mobile so it never covers Live Clock buttons */
   .mobile-fab-wrap {
     display: flex;
-    bottom: 92px;
+    bottom: calc(86px + env(safe-area-inset-bottom, 0px));
     left: 14px;
   }
 
+  .mobile-fab-wrap .m3-fab {
+    width: 54px;
+    height: 54px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 18px;
+  }
+
+  .mobile-fab-wrap .m3-fab > span:last-child {
+    display: none;
+  }
+
+  /* Move snackbar to top on mobile so it never overlaps FAB or bottom nav */
   .snackbar {
-    right: 14px;
-    left: 14px;
-    bottom: 92px;
+    right: 12px;
+    left: 12px;
+    top: 12px;
+    bottom: auto;
   }
 
   .shift-card {
@@ -2923,40 +3654,213 @@ button {
     border-top: 1px solid var(--md-surface-container);
   }
 
+  .shift-actions .icon-btn,
+  .month-nav .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
   .field-row-2 {
     grid-template-columns: 1fr;
+  }
+
+  .shifts-search-sort {
+    max-width: none;
+    width: 100%;
+  }
+
+  .m3-btn-group-grid-5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .cal-card {
+    padding: 10px 6px;
+  }
+
+  .cal-grid,
+  .cal-weekdays {
+    gap: 3px;
+  }
+
+  .cal-weekday-head {
+    font-size: 0.7rem;
+    padding: 4px 1px;
+  }
+
+  .cal-cell {
+    min-height: 68px;
+    padding: 3px 2px;
+    border-radius: 10px;
+    overflow: hidden;
+    gap: 2px;
+  }
+
+  .cal-cell-head {
+    justify-content: center;
+    gap: 0;
+  }
+
+  .cal-day-num {
+    width: 100%;
+    text-align: center;
+    font-size: 0.78rem;
+    line-height: 1.25;
+    padding: 1px 0;
+    border-radius: 6px;
+  }
+
+  .cal-add-btn {
+    display: none;
+  }
+
+  .cal-holiday-tag {
+    font-size: 0.56rem;
+    padding: 1px 3px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cal-chip {
+    padding: 2px 2px;
+    font-size: 0.62rem;
+    justify-content: center;
+    border-radius: 6px;
+  }
+
+  .cal-chip-label-full,
+  .cal-chip-hrs,
+  .cal-cell-pay-full {
+    display: none;
+  }
+
+  .cal-chip-label-compact,
+  .cal-cell-pay-compact {
+    display: inline;
+  }
+
+  .cal-cell-pay {
+    font-size: 0.58rem;
+    text-align: center;
+    line-height: 1.15;
+  }
+
+  .annual-chart {
+    gap: 4px;
+    height: 175px;
+  }
+
+  .annual-bar-val {
+    font-size: 0.6rem;
   }
 }
 
 /* ==========================================================================
-   Clean Printable Payslip Summary
+   Clean Light-Mode Printable Payslip Summary (Always readable on white paper)
    ========================================================================== */
 
 @media print {
+  :root,
+  [data-theme='dark'],
+  [data-palette][data-theme='dark'] {
+    color-scheme: light !important;
+    --md-primary: #005b4f !important;
+    --md-on-primary: #ffffff !important;
+    --md-primary-container: #e6f4f1 !important;
+    --md-on-primary-container: #000000 !important;
+    --md-surface: #ffffff !important;
+    --md-surface-lowest: #ffffff !important;
+    --md-surface-low: #f7f9f8 !important;
+    --md-surface-container: #eef2f1 !important;
+    --md-surface-high: #e5ebea !important;
+    --md-on-surface: #111111 !important;
+    --md-on-surface-variant: #333333 !important;
+    --md-outline-variant: #cccccc !important;
+    --md-hero-bg: #f3f7f6 !important;
+  }
+
   .nav-rail,
   .mobile-nav,
   .mobile-fab-wrap,
   .top-bar-actions,
   .shifts-toolbar,
+  .shifts-filter-bar,
   .shift-actions,
   .live-clock-card,
-  .snackbar {
+  .pw-mini-strip,
+  .hero-shape-decor,
+  .month-nav .icon-btn,
+  .modal-backdrop,
+  .snackbar,
+  .skip-link {
     display: none !important;
   }
 
   .main-content {
     margin: 0 !important;
     padding: 0 !important;
+    max-width: none !important;
   }
 
   body {
     background: #ffffff !important;
-    color: #000000 !important;
+    color: #111111 !important;
   }
 
-  .hero-card, .surface-card, .shift-card, .kpi-card {
+  /* On Dashboard print, show the complete crisp Print-Only Payslip cleanly */
+  .print-only-payslip {
+    display: block !important;
+  }
+
+  .hero-grid,
+  .analytics-panel,
+  .shifts-list,
+  .cal-card {
+    display: none !important;
+  }
+
+  .print-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    border-bottom: 2px solid #005b4f;
+    padding-bottom: 10px;
+    margin-bottom: 14px;
+  }
+
+  .print-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+
+  .print-summary-grid > div {
+    border: 1px solid #cccccc;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+
+  .print-summary-grid span {
+    display: block;
+    font-size: 0.78rem;
+    color: #444444;
+  }
+
+  .print-summary-grid strong {
+    font-size: 1.05rem;
+  }
+
+  .hero-card,
+  .surface-card,
+  .shift-card,
+  .kpi-card,
+  .law-table-wrap {
     box-shadow: none !important;
-    border: 1px solid #d0d7d5 !important;
+    border: 1px solid #cccccc !important;
     break-inside: avoid;
   }
 }
+

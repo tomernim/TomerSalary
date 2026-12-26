@@ -76,8 +76,9 @@ rules_version = '2';
 //     - preferredYear2UnemploymentEligible: bool (optional)
 //
 // Collection: /users/{userId}/shifts/{shiftId}
+//   Written via full `setDoc` / `batch.set` (with `id` stripped before write).
 //   Document ID: 1..128 chars (e.g. 'sh-<ts>-<rand>' or 'sample-<YYYY-MM>-<n>')
-//   Fields (8 required, 3 optional; 11 allowed total):
+//   Fields (8 required, 5 optional; 13 allowed total):
 //     - date: string (required, YYYY-MM-DD)
 //     - startTime: string (required, HH:MM)
 //     - endTime: string (required, HH:MM)
@@ -89,6 +90,26 @@ rules_version = '2';
 //     - customHourlyRate: number | null (optional; if non-null, > 0 && <= 100000)
 //     - usedCompanyShuttle: bool | null (optional)
 //     - preferredWorkEligible: bool (optional)
+//     - entryType: string (optional, non-null, enum: 'work' | 'vacation' | 'sick' | 'holiday_pay' | 'miluim')
+//     - paidHours: number | null (optional; if non-null, > 0 && <= 24)
+//
+// Collection: /users/{userId}/templates/{templateId}
+//   Dedicated subcollection for user-saved custom shift templates (avoids
+//   unrolled array validation in `meta/settings`). Written via full `setDoc` /
+//   `batch.set` (with `id` stripped before write and used as `templateId`).
+//   Document ID: 1..64 chars (e.g. 'tpl-<ts>-<rand>')
+//   Fields (all 11 required & strictly allowed):
+//     - name: string (required, 1..60 chars)
+//     - startTime: string (required, HH:MM)
+//     - endTime: string (required, HH:MM)
+//     - breakMinutes: number (required, 0..1440)
+//     - breakPaid: bool (required)
+//     - dayType: string (required, enum: 'regular' | 'holiday_eve' | 'holiday' | 'weekday_only' | 'shabbat')
+//     - entryType: string (required, enum: 'work' | 'vacation' | 'sick' | 'holiday_pay' | 'miluim')
+//     - customHourlyRate: number | null (required key; null or > 0 && <= 100000)
+//     - usedCompanyShuttle: bool | null (required key; null or bool)
+//     - note: string (required, 0..200 chars)
+//     - updatedAt: timestamp (required, == request.time)
 //
 // ===============================================================
 
@@ -127,11 +148,17 @@ service cloud.firestore {
     }
 
     function isDateOrEmpty(v) {
-      return v is string && (v == '' || isValidDate(v));
+      return v is string &&
+        (v == '' || v.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'));
     }
 
     function isTimeOrEmpty(v) {
-      return v is string && (v == '' || isValidTime(v));
+      return v is string &&
+        (v == '' || v.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$'));
+    }
+
+    function isStrLen(v, minLen, maxLen) {
+      return v is string && v.size() >= minLen && v.size() <= maxLen;
     }
 
     function isNonNeg(v, maxVal) {
@@ -146,13 +173,22 @@ service cloud.firestore {
       return v is number && v >= minVal && v <= maxVal;
     }
 
+    function isNullableRate(v) {
+      return v == null || (v is number && v > 0 && v <= 100000);
+    }
+
+    function isNullableBool(v) {
+      return v == null || v is bool;
+    }
+
     // ===============================================================
     // Domain Validators (Called in BOTH create and update)
     // ===============================================================
 
     function isValidSettingsDoc(data) {
-      return data.keys().hasAll(['updatedAt']) &&
-        data.keys().hasOnly([
+      let k = data.keys();
+      return k.hasAll(['updatedAt']) &&
+        k.hasOnly([
           'updatedAt',
           'employmentSector',
           'securityRole',
@@ -324,7 +360,8 @@ service cloud.firestore {
     }
 
     function isValidShiftDoc(data) {
-      return data.keys().hasAll([
+      let k = data.keys();
+      return k.hasAll([
           'date',
           'startTime',
           'endTime',
@@ -334,7 +371,7 @@ service cloud.firestore {
           'note',
           'updatedAt'
         ]) &&
-        data.keys().hasOnly([
+        k.hasOnly([
           'date',
           'startTime',
           'endTime',
@@ -345,14 +382,14 @@ service cloud.firestore {
           'updatedAt',
           'customHourlyRate',
           'usedCompanyShuttle',
-          'preferredWorkEligible'
+          'preferredWorkEligible',
+          'entryType',
+          'paidHours'
         ]) &&
         isValidDate(data.date) &&
         isValidTime(data.startTime) &&
         isValidTime(data.endTime) &&
-        data.breakMinutes is number &&
-        data.breakMinutes >= 0 &&
-        data.breakMinutes <= 1440 &&
+        isNonNeg(data.breakMinutes, 1440) &&
         data.breakPaid is bool &&
         data.dayType is string &&
         data.dayType in ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'] &&
@@ -360,16 +397,51 @@ service cloud.firestore {
         data.note.size() <= 1000 &&
         data.updatedAt is timestamp &&
         data.updatedAt == request.time &&
-        (!('customHourlyRate' in data) ||
-          data.customHourlyRate == null ||
-          (data.customHourlyRate is number &&
-            data.customHourlyRate > 0 &&
-            data.customHourlyRate <= 100000)) &&
-        (!('usedCompanyShuttle' in data) ||
-          data.usedCompanyShuttle == null ||
-          data.usedCompanyShuttle is bool) &&
-        (!('preferredWorkEligible' in data) ||
-          data.preferredWorkEligible is bool);
+        (!('customHourlyRate' in data) || isNullableRate(data.customHourlyRate)) &&
+        (!('usedCompanyShuttle' in data) || isNullableBool(data.usedCompanyShuttle)) &&
+        (!('preferredWorkEligible' in data) || data.preferredWorkEligible is bool) &&
+        (!('entryType' in data) ||
+          (data.entryType is string &&
+            data.entryType in ['work', 'vacation', 'sick', 'holiday_pay', 'miluim'])) &&
+        (!('paidHours' in data) ||
+          data.paidHours == null ||
+          (data.paidHours is number &&
+            data.paidHours > 0 &&
+            data.paidHours <= 24));
+    }
+
+    function isValidTemplateDoc(data) {
+      let k = data.keys();
+      let allowed = [
+        'name',
+        'startTime',
+        'endTime',
+        'breakMinutes',
+        'breakPaid',
+        'dayType',
+        'entryType',
+        'customHourlyRate',
+        'usedCompanyShuttle',
+        'note',
+        'updatedAt'
+      ];
+      return k.hasAll(allowed) &&
+        k.hasOnly(allowed) &&
+        isStrLen(data.name, 1, 60) &&
+        isValidTime(data.startTime) &&
+        isValidTime(data.endTime) &&
+        isNonNeg(data.breakMinutes, 1440) &&
+        data.breakPaid is bool &&
+        data.dayType is string &&
+        data.dayType in ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'] &&
+        data.entryType is string &&
+        data.entryType in ['work', 'vacation', 'sick', 'holiday_pay', 'miluim'] &&
+        isNullableRate(data.customHourlyRate) &&
+        isNullableBool(data.usedCompanyShuttle) &&
+        data.note is string &&
+        data.note.size() <= 200 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
     }
 
     // ===============================================================
@@ -390,6 +462,14 @@ service cloud.firestore {
         shiftId.size() <= 128 &&
         isValidShiftDoc(request.resource.data);
       allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/templates/{templateId} {
+      allow get, list, delete: if isOwner(userId);
+      allow create, update: if isOwner(userId) &&
+        templateId.size() > 0 &&
+        templateId.size() <= 64 &&
+        isValidTemplateDoc(request.resource.data);
     }
 
     // Explicit catch-all deny for all other paths

@@ -146,11 +146,24 @@ function calcSolarEventUtcMinutes(year, month, day, lat, lon, zenithDeg) {
   return solarNoonUtcMin + haDeg * 4;
 }
 
+const YMD_VALID_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseSafeYmdParts(ymd) {
+  if (typeof ymd !== 'string' || !YMD_VALID_RE.test(ymd)) return [2026, 1, 1];
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return [2026, 1, 1];
+  }
+  return [y, m, d];
+}
+
 /**
  * Determine Israel timezone offset in minutes (UTC+2 = 120 in winter, UTC+3 = 180 in summer)
  * at a given UTC timestamp using IANA `Asia/Jerusalem` DST rules.
  */
 function getIsraelOffsetMinutes(utcMs) {
+  if (!Number.isFinite(utcMs)) return 120;
   const parts = Object.fromEntries(
     israelTimeFormatter.formatToParts(new Date(utcMs)).map((p) => [p.type, p.value]),
   );
@@ -164,6 +177,34 @@ function getIsraelOffsetMinutes(utcMs) {
     0,
   );
   return Math.round((localAsUtc - utcMs) / 60000);
+}
+
+/**
+ * Compute real-world elapsed minute adjustment (+60 on fall-back IDT->IST, -60 on spring-forward
+ * IST->IDT, 0 otherwise) when a shift crosses an Israel Daylight Saving Time transition.
+ *
+ * @param {string} ymd - Shift start date YYYY-MM-DD
+ * @param {number} startMin - Start minutes from 00:00 (0..1439)
+ * @param {number} endMin - End minutes from start date's 00:00 (may exceed 1440 if crossing midnight)
+ * @returns {number} +60, -60, or 0
+ */
+export function getIsraelDstDeltaMinutes(ymd, startMin, endMin) {
+  if (!Number.isFinite(startMin) || !Number.isFinite(endMin) || endMin <= startMin) return 0;
+  if (typeof ymd !== 'string' || !YMD_VALID_RE.test(ymd)) return 0;
+  const [y, m, d] = parseSafeYmdParts(ymd);
+
+  const resolveOffsetForWallMin = (wallMin) => {
+    const naiveUtcMs = Date.UTC(y, m - 1, d, 0, wallMin, 0);
+    const approxOff = getIsraelOffsetMinutes(naiveUtcMs - 150 * 60000);
+    const refinedUtcMs = naiveUtcMs - approxOff * 60000;
+    return getIsraelOffsetMinutes(refinedUtcMs);
+  };
+
+  const startOff = resolveOffsetForWallMin(startMin);
+  const endOff = resolveOffsetForWallMin(endMin);
+  const delta = startOff - endOff;
+  if (delta === 60 || delta === -60) return delta;
+  return 0;
 }
 
 /**
@@ -186,10 +227,11 @@ function getIsraelOffsetMinutes(utcMs) {
  */
 export function getSolarZmanimForDate(ymd, cityId = 'tel_aviv') {
   const city = getCityById(cityId);
-  const cacheKey = `${city.id}|${ymd}`;
+  const [y, m, d] = parseSafeYmdParts(ymd);
+  const safeYmd = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  const cacheKey = `${city.id}|${safeYmd}`;
   if (zmanimCache.has(cacheKey)) return zmanimCache.get(cacheKey);
 
-  const [y, m, d] = String(ymd).split('-').map(Number);
   const sunsetUtcMin = calcSolarEventUtcMinutes(y, m, d, city.lat, city.lon, 90.833);
   const tzaitUtcMin = calcSolarEventUtcMinutes(y, m, d, city.lat, city.lon, 98.5);
 
@@ -203,7 +245,7 @@ export function getSolarZmanimForDate(ymd, cityId = 'tel_aviv') {
   const exitMin = Math.round(tzaitUtcMin + tzOffsetMin);
 
   const result = {
-    ymd,
+    ymd: safeYmd,
     city,
     sunsetMin,
     entryMin,
@@ -254,7 +296,7 @@ export function getEffectiveShabbatTimesForDate(ymd, settings = {}) {
  * for previewing dynamic Shabbat times in Settings.
  */
 export function getUpcomingShabbatPreview(fromYmd, settings = {}) {
-  const [y, m, d] = String(fromYmd).split('-').map(Number);
+  const [y, m, d] = parseSafeYmdParts(fromYmd);
   const baseUtc = new Date(Date.UTC(y, m - 1, d));
   const dow = baseUtc.getUTCDay(); // 0=Sun..6=Sat
   // Find the Friday of the current/upcoming Shabbat:

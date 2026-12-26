@@ -49,10 +49,44 @@ function normalizeHebrewMonth(rawMonth) {
   return m;
 }
 
+const israelDateFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Jerusalem',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Return today's date in Israel timezone (Asia/Jerusalem) as YYYY-MM-DD,
+ * avoiding UTC midnight drift between 00:00 and 03:00 Israel time.
+ */
+export function getLocalTodayYMD(dateObj = new Date()) {
+  const parts = Object.fromEntries(
+    israelDateFormatter.formatToParts(dateObj).map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+}
+
+/**
+ * Validate a Gregorian YYYY-MM-DD calendar date string strictly.
+ */
+export function isValidYMDString(ymd) {
+  if (typeof ymd !== 'string' || !YMD_RE.test(ymd)) return false;
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
 /**
  * Convert a Gregorian YYYY-MM-DD date to Hebrew calendar parts + weekday (0=Sun..6=Sat).
  */
 export function getHebrewDateInfo(ymd) {
+  if (!isValidYMDString(ymd)) {
+    return { ymd: String(ymd || ''), dow: 0, hDay: 1, hMonth: 'tishri', hYear: 5786, invalid: true };
+  }
   if (hebrewDateCache.has(ymd)) return hebrewDateCache.get(ymd);
 
   const [y, m, d] = String(ymd).split('-').map(Number);
@@ -97,6 +131,7 @@ function getObservedIndependenceIyarDay(hDay, dow) {
  * @returns {null | { kind: 'holiday' | 'holiday_eve' | 'non_statutory', id: string, name: string, continuesNextDay?: boolean, nextHolidayName?: string }}
  */
 export function getIsraeliHolidayInfo(ymd) {
+  if (!isValidYMDString(ymd)) return null;
   if (holidayCache.has(ymd)) return holidayCache.get(ymd);
 
   const { hDay, hMonth, dow } = getHebrewDateInfo(ymd);
@@ -138,7 +173,18 @@ export function getIsraeliHolidayInfo(ymd) {
   } else if (hMonth === 'kislev') {
     if (hDay >= 25) result = { kind: 'non_statutory', id: 'hanukkah', name: 'חנוכה' };
   } else if (hMonth === 'tevet') {
-    if (hDay <= 2) result = { kind: 'non_statutory', id: 'hanukkah', name: 'חנוכה' };
+    if (hDay <= 2) {
+      result = { kind: 'non_statutory', id: 'hanukkah', name: 'חנוכה' };
+    } else if (hDay === 3) {
+      // In 29-day Kislev years (חסרה), Hanukkah's 8th day falls on 3 Tevet (3 days before 3 Tevet is 29 Kislev)
+      const [gy, gm, gd] = ymd.split('-').map(Number);
+      const threeDaysAgo = new Date(Date.UTC(gy, gm - 1, gd - 3));
+      const prevYmd = `${threeDaysAgo.getUTCFullYear()}-${String(threeDaysAgo.getUTCMonth() + 1).padStart(2, '0')}-${String(threeDaysAgo.getUTCDate()).padStart(2, '0')}`;
+      const prevInfo = getHebrewDateInfo(prevYmd);
+      if (prevInfo.hMonth === 'kislev' && prevInfo.hDay === 29) {
+        result = { kind: 'non_statutory', id: 'hanukkah', name: 'חנוכה' };
+      }
+    }
   } else if (hMonth === 'adar' || hMonth === 'adar2') {
     if (hDay === 14) result = { kind: 'non_statutory', id: 'purim', name: 'פורים' };
     else if (hDay === 15) result = { kind: 'non_statutory', id: 'shushan_purim', name: 'שושן פורים' };
@@ -153,7 +199,8 @@ export function getIsraeliHolidayInfo(ymd) {
 /**
  * Check if an absolute UTC minute falls inside an Israeli statutory holiday window
  * (from candle-lighting / holiday entry on a statutory holiday eve until nightfall / exit
- * on the statutory holiday, continuously across both days of Rosh Hashanah).
+ * on the statutory holiday, continuously across both days of Rosh Hashanah; Yom HaAtzmaut
+ * follows the statutory 20:00–20:00 window per the Independence Day Law).
  *
  * Accepts either a per-date resolver `(ymd) => ({ entryMin, exitMin })` for dynamic city-based
  * times, or legacy fixed numeric `(holidayStartMin, holidayEndMin)`.
@@ -167,6 +214,10 @@ export function isMinuteInStatutoryHoliday(absMin, dayNumberToYMD, holidayStartO
   if (!info) return null;
 
   const resolveBounds = () => {
+    // Yom HaAtzmaut is statutory 20:00 (end of Yom HaZikaron ceremony) to 20:00 next evening
+    if (info.id === 'yom_haatzmaut' || info.id === 'erev_yom_haatzmaut') {
+      return { entryMin: 20 * 60, exitMin: 20 * 60 };
+    }
     if (typeof holidayStartOrResolver === 'function') {
       const t = holidayStartOrResolver(ymd);
       return { entryMin: t.entryMin, exitMin: t.exitMin };

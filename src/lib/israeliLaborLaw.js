@@ -22,9 +22,13 @@
 import {
   getIsraeliHolidayInfo,
   isMinuteInStatutoryHoliday,
+  getLocalTodayYMD,
+  isValidYMDString,
 } from './israeliHolidays.js';
 import {
+  ISRAEL_CITIES,
   getEffectiveShabbatTimesForDate,
+  getIsraelDstDeltaMinutes,
 } from './israeliZmanim.js';
 import {
   DEFAULT_TAX_SETTINGS,
@@ -32,8 +36,20 @@ import {
 } from './israeliNetSalary.js';
 import {
   DEFAULT_PREFERRED_WORK_SETTINGS,
+  PREFERRED_SERVICE_TYPES,
+  PREFERRED_WORK_INDUSTRIES,
   addMonthsYMD,
 } from './preferredWorkGrant.js';
+
+export const ENTRY_TYPES = [
+  { id: 'work', label: 'משמרת עבודה', shortLabel: 'עבודה', tone: 'primary' },
+  { id: 'vacation', label: 'יום חופשה (100%)', shortLabel: 'חופשה', tone: 'secondary' },
+  { id: 'sick', label: 'יום מחלה (0%/50%/100%)', shortLabel: 'מחלה', tone: 'tertiary' },
+  { id: 'holiday_pay', label: 'דמי חג בתשלום (100%)', shortLabel: 'דמי חג', tone: 'secondary' },
+  { id: 'miluim', label: 'יום מילואים (מאריך מועדפת)', shortLabel: 'מילואים', tone: 'primary' },
+];
+
+export const ENTRY_TYPE_IDS = ENTRY_TYPES.map((e) => e.id);
 
 export const ISRAEL_LABOR_LAW_2026 = {
   MIN_WAGE_HOURLY: 35.4,
@@ -99,6 +115,36 @@ export const SECURITY_SECTOR_LAW_2026 = {
     { years: '9+', days: 23 },
   ],
 };
+
+export function getAnnualVacationDaysEntitlement(seniorityYears = 1, sector = 'security', workweekType = '5_days_9h') {
+  const y = Math.max(1, Math.floor(Number(seniorityYears || 1)));
+  if (sector === 'security') {
+    if (y <= 4) return 12;
+    if (y === 5) return 13;
+    if (y === 6) return 18;
+    if (y <= 8) return 19;
+    return 23;
+  }
+  if (workweekType === '6_days') {
+    // General Israeli Annual Leave Law (6-day workweek: 14 days in yrs 1-4, 16 yr 5, 18 yr 6, 21 yr 7, +1/yr up to 24)
+    if (y <= 4) return 14;
+    if (y === 5) return 16;
+    if (y === 6) return 18;
+    if (y === 7) return 21;
+    if (y === 8) return 22;
+    if (y === 9) return 23;
+    return 24;
+  }
+  // General Israeli Annual Leave Law (5-day workweek)
+  if (y <= 5) return 12;
+  if (y === 6) return 14;
+  if (y === 7) return 15;
+  if (y === 8) return 16;
+  if (y === 9) return 17;
+  if (y === 10) return 18;
+  if (y === 11) return 19;
+  return 20;
+}
 
 /**
  * Security & Guarding sector statutory minimum wage tiers (March 2026 Circular + Jan/Apr 2027 steps).
@@ -281,6 +327,212 @@ export const HEBREW_MONTHS = [
   'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר',
 ];
 
+const HHMM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+
+export const SETTINGS_NUMERIC_BOUNDS = {
+  securitySeniorityYears: [0, 100],
+  salaryPayDay: [1, 31],
+  minWeeklyShifts: [0, 7],
+  globalOvertimePay: [0, 1000000],
+  hourlyRate: [0, 100000],
+  monthlySalary: [0, 10000000],
+  monthlyHoursDivisor: [1, 744],
+  shortenedDay: [0, 6],
+  holidayEveHours: [1, 12],
+  defaultBreakMinutes: [0, 1440],
+  autoBreakMinutes: [0, 1440],
+  travelDaily: [0, 10000],
+  travelMonthlyCap: [0, 100000],
+  nightBonusPercent: [0, 200],
+  creditPoints: [0, 50],
+  pensionEmployeePct: [0, 100],
+  pensionEmployerPct: [0, 100],
+  severancePct: [0, 100],
+  khEmployeePct: [0, 100],
+  khEmployerPct: [0, 100],
+  preferredMiluimDays: [0, 1500],
+  preferredUnemploymentDays: [0, 365],
+  preferredPriorDays: [0, 365],
+  preferredPriorMonths: [0, 24],
+};
+
+const SETTINGS_ENUMS = {
+  employmentSector: ['security', 'general'],
+  securityRole: SECURITY_ROLES.map((r) => r.id),
+  wageType: ['hourly', 'monthly'],
+  workweekType: ['5_days_9h', '5_days', '5_days_40h', '6_days'],
+  restDay: ['saturday', 'friday', 'sunday'],
+  shabbatTimeMode: ['auto', 'manual'],
+  city: ISRAEL_CITIES.map((c) => c.id),
+  themePalette: ['mediterranean', 'citrus', 'ocean', 'pomegranate'],
+  colorScheme: ['light', 'dark'],
+  pensionBaseMode: ['regular_base', 'all_work'],
+  securityKhBaseMode: ['actual_base', 'min_wage'],
+  preferredServiceType: PREFERRED_SERVICE_TYPES.map((t) => t.id),
+  preferredIndustry: PREFERRED_WORK_INDUSTRIES.map((ind) => ind.id),
+};
+
+const SETTINGS_BOOLEANS = new Set([
+  'securityWeekend36h',
+  'securityIncludeHavraa',
+  'useCompanyShuttle',
+  'isManualLabor',
+  'autoDetectHolidays',
+  'breakPaid',
+  'autoBreakOver6h',
+  'enforce8hRestRule',
+  'enablePension',
+  'enableKerenHishtalmut',
+  'khCapToExempt',
+  'preferredWorkEnabled',
+  'preferredIsClerical',
+  'preferredCount5As6',
+  'preferredYear2UnemploymentEligible',
+]);
+
+const SETTINGS_DATES = new Set(['employmentStartDate', 'preferredDischargeDate', 'preferredPriorStartDate']);
+const SETTINGS_TIMES = new Set(['shabbatStart', 'shabbatEnd']);
+
+export function sanitizeCustomTemplates(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (const item of rawList.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 60);
+    const startTime = HHMM_RE.test(String(item.startTime || '')) ? String(item.startTime) : '07:00';
+    const endTime = HHMM_RE.test(String(item.endTime || '')) ? String(item.endTime) : '16:00';
+    if (!name) continue;
+    const breakNum = Number(item.breakMinutes);
+    const breakMinutes = Number.isFinite(breakNum) ? Math.max(0, Math.min(1440, Math.round(breakNum))) : 0;
+    const rawRate = item.customHourlyRate !== null && item.customHourlyRate !== undefined && item.customHourlyRate !== ''
+      ? Number(item.customHourlyRate)
+      : NaN;
+    const roundedRate = Number.isFinite(rawRate) ? Math.round(rawRate * 100) / 100 : NaN;
+    const customHourlyRate = Number.isFinite(roundedRate) && roundedRate > 0 && roundedRate <= 100000 ? roundedRate : null;
+    const dayType = ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'].includes(item.dayType)
+      ? item.dayType
+      : 'regular';
+    const entryType = ENTRY_TYPE_IDS.includes(item.entryType) ? item.entryType : 'work';
+    out.push({
+      id: String(item.id || `tpl-${out.length + 1}`).slice(0, 64),
+      name,
+      startTime,
+      endTime,
+      breakMinutes,
+      breakPaid: Boolean(item.breakPaid),
+      dayType,
+      entryType,
+      customHourlyRate,
+      usedCompanyShuttle: item.usedCompanyShuttle === true ? true : item.usedCompanyShuttle === false ? false : null,
+      note: String(item.note || '').trim().slice(0, 200),
+    });
+  }
+  return out;
+}
+
+/**
+ * Sanitize and clamp any partial settings patch to exact Firestore Security Rules bounds.
+ * Guarantees client writes never trigger `permission-denied` due to out-of-range inputs or NaN.
+ */
+export function clampSettingsPatch(patch = {}) {
+  const clean = {};
+  if (!patch || typeof patch !== 'object') return clean;
+  for (const [key, val] of Object.entries(patch)) {
+    if (SETTINGS_BOOLEANS.has(key)) {
+      clean[key] = Boolean(val);
+    } else if (key in SETTINGS_NUMERIC_BOUNDS) {
+      const [min, max] = SETTINGS_NUMERIC_BOUNDS[key];
+      const fallback = DEFAULT_SETTINGS[key];
+      const parsed = val === '' || val === null || val === undefined ? fallback : Number(val);
+      const safe = Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : fallback;
+      clean[key] = safe;
+    } else if (key in SETTINGS_ENUMS) {
+      if (SETTINGS_ENUMS[key].includes(val)) {
+        clean[key] = val;
+      }
+    } else if (SETTINGS_DATES.has(key)) {
+      const str = String(val ?? '').trim();
+      clean[key] = str === '' || isValidYMDString(str) ? str : '';
+    } else if (SETTINGS_TIMES.has(key)) {
+      const str = String(val ?? '').trim();
+      clean[key] = str === '' || HHMM_RE.test(str) ? str : '';
+    }
+  }
+  return clean;
+}
+
+/**
+ * Sanitize and validate a shift object so it strictly satisfies firestore.rules before persisting.
+ */
+export function sanitizeShiftForStorage(rawShift = {}, settings = {}) {
+  const s = normalizeSettings(settings);
+  const entryType = ENTRY_TYPE_IDS.includes(rawShift.entryType) ? rawShift.entryType : 'work';
+  const date = isValidYMDString(String(rawShift.date || '')) ? String(rawShift.date) : getLocalTodayYMD();
+  const isLeave = entryType !== 'work';
+  const defaultStart = s.employmentSector === 'security' ? '07:00' : '08:00';
+  const defaultEnd = s.employmentSector === 'security' ? '16:00' : '17:00';
+  const startTime = isLeave
+    ? '08:00'
+    : HHMM_RE.test(String(rawShift.startTime || ''))
+      ? String(rawShift.startTime)
+      : defaultStart;
+  const endTime = isLeave
+    ? '16:24'
+    : HHMM_RE.test(String(rawShift.endTime || ''))
+      ? String(rawShift.endTime)
+      : defaultEnd;
+  const rawBreak = Number(rawShift.breakMinutes);
+  const breakMinutes = isLeave
+    ? 0
+    : Number.isFinite(rawBreak)
+      ? Math.max(0, Math.min(1440, Math.round(rawBreak)))
+      : 0;
+  const breakPaid = isLeave ? true : Boolean(rawShift.breakPaid);
+  const dayType = !isLeave && ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'].includes(rawShift.dayType)
+    ? rawShift.dayType
+    : 'regular';
+  const rawRate = rawShift.customHourlyRate !== null && rawShift.customHourlyRate !== undefined && rawShift.customHourlyRate !== ''
+    ? Number(rawShift.customHourlyRate)
+    : NaN;
+  const roundedRate = Number.isFinite(rawRate) ? Math.round(rawRate * 100) / 100 : NaN;
+  const customHourlyRate =
+    Number.isFinite(roundedRate) && roundedRate > 0 && roundedRate <= 100000 ? roundedRate : null;
+  const usedCompanyShuttle = isLeave
+    ? null
+    : rawShift.usedCompanyShuttle === true
+      ? true
+      : rawShift.usedCompanyShuttle === false
+        ? false
+        : null;
+  const preferredWorkEligible = isLeave ? false : rawShift.preferredWorkEligible !== false;
+  const rawPaidH = rawShift.paidHours !== null && rawShift.paidHours !== undefined && rawShift.paidHours !== ''
+    ? Number(rawShift.paidHours)
+    : NaN;
+  const paidHours =
+    isLeave && entryType !== 'miluim' && Number.isFinite(rawPaidH) && rawPaidH > 0
+      ? Math.round(Math.min(24, rawPaidH) * 100) / 100
+      : null;
+
+  const out = {
+    id: String(rawShift.id || `sh-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`).slice(0, 128),
+    date,
+    startTime,
+    endTime,
+    breakMinutes,
+    breakPaid,
+    dayType,
+    entryType,
+    customHourlyRate,
+    usedCompanyShuttle,
+    preferredWorkEligible,
+    note: String(rawShift.note || '').trim().slice(0, 1000),
+  };
+  if (paidHours !== null) {
+    out.paidHours = paidHours;
+  }
+  return out;
+}
+
 /**
  * Merge user settings with sector-appropriate defaults so callers specifying
  * { employmentSector: 'general' } receive general pension/KH/break defaults unless overridden.
@@ -300,35 +552,10 @@ export function normalizeSettings(userSettings = {}) {
       : { ...DEFAULT_SETTINGS, ...SECURITY_SECTOR_PRESET };
   const merged = { ...sectorBase, ...safeInput, employmentSector: sector };
 
-  // Enforce strict numeric types so untrusted storage/Firestore data cannot inject strings into calculations or DOM
-  const numericKeys = [
-    'securitySeniorityYears',
-    'salaryPayDay',
-    'minWeeklyShifts',
-    'globalOvertimePay',
-    'hourlyRate',
-    'monthlySalary',
-    'monthlyHoursDivisor',
-    'shortenedDay',
-    'holidayEveHours',
-    'defaultBreakMinutes',
-    'autoBreakMinutes',
-    'travelDaily',
-    'travelMonthlyCap',
-    'nightBonusPercent',
-    'creditPoints',
-    'pensionEmployeePct',
-    'pensionEmployerPct',
-    'severancePct',
-    'khEmployeePct',
-    'khEmployerPct',
-    'preferredMiluimDays',
-    'preferredUnemploymentDays',
-    'preferredPriorDays',
-    'preferredPriorMonths',
-  ];
-  for (const key of numericKeys) {
-    merged[key] = coerceFiniteNumber(merged[key], sectorBase[key]);
+  // Enforce strict finite numeric types clamped to safe ranges
+  for (const [key, [min, max]] of Object.entries(SETTINGS_NUMERIC_BOUNDS)) {
+    const val = coerceFiniteNumber(merged[key], sectorBase[key]);
+    merged[key] = Math.max(min, Math.min(max, val));
   }
 
   return merged;
@@ -496,7 +723,8 @@ export function calculateMonthlyHavraa({ totalRegularMinutes = 0, shiftCount = 0
  * Parse YYYY-MM-DD into timezone-safe calendar info and UTC day number.
  */
 export function parseDateYMD(dateStr) {
-  const [y, m, d] = String(dateStr).split('-').map(Number);
+  const safeStr = isValidYMDString(String(dateStr || '')) ? String(dateStr) : '2026-01-01';
+  const [y, m, d] = safeStr.split('-').map(Number);
   const utcMs = Date.UTC(y, m - 1, d);
   const dateObj = new Date(utcMs);
   return {
@@ -512,7 +740,8 @@ export function parseDateYMD(dateStr) {
  * Format UTC dayNumber back to YYYY-MM-DD.
  */
 export function dayNumberToYMD(dayNumber) {
-  const d = new Date(dayNumber * 86400000);
+  const safeDay = Number.isFinite(Number(dayNumber)) ? Math.floor(Number(dayNumber)) : 20454;
+  const d = new Date(safeDay * 86400000);
   const y = d.getUTCFullYear();
   const m = String(d.getUTCMonth() + 1).padStart(2, '0');
   const day = String(d.getUTCDate()).padStart(2, '0');
@@ -524,7 +753,9 @@ export function dayNumberToYMD(dayNumber) {
  */
 export function parseTimeHM(timeStr) {
   const [h, m] = String(timeStr || '00:00').split(':').map(Number);
-  return (h || 0) * 60 + (m || 0);
+  const safeH = Number.isFinite(h) ? Math.max(0, Math.min(23, Math.floor(h))) : 0;
+  const safeM = Number.isFinite(m) ? Math.max(0, Math.min(59, Math.floor(m))) : 0;
+  return safeH * 60 + safeM;
 }
 
 /**
@@ -589,13 +820,14 @@ function isNightWindowMinute(absMin) {
 
 /**
  * Compute daily regular threshold in minutes for a shift based on Israeli Labor Law:
+ * - Erev Yom Kippur in 5-day workweek -> 6h (360m, shorter than 7h night shift!)
  * - Night shift (>=2h in 22:00–06:00) -> 7h (420m)
- * - Erev Yom Kippur in 5-day workweek -> 6h (360m)
  * - Holiday eve in 6-day workweek -> 7h (420m, Section 2 cap)
  * - Holiday eve in 5-day workweek -> 7h or 8h (configured)
  * - Rest-day eve (Friday for Saturday rest) -> 7h (420m, Section 2 cap for ALL workweeks)
  * - 6-day regular day -> 8h (480m)
  * - 5-day public sector (40h/week) -> 8h (480m)
+ * - 5-day 9h contract -> 9h (540m)
  * - 5-day private sector (42h/week) -> 7.6h on shortened day, 8.6h on other days
  */
 export function getDailyThresholdMinutes(shift, dayOfWeek, isNightShift, autoHolidayInfo, settings) {
@@ -606,15 +838,16 @@ export function getDailyThresholdMinutes(shift, dayOfWeek, isNightShift, autoHol
   const isHolidayEve = shift.dayType === 'holiday_eve' || isAutoHolidayEve;
   const isErevYomKippur = isHolidayEve && autoHolidayInfo?.id === 'erev_yom_kippur';
 
+  // Erev Yom Kippur statutory 6-hour day in 5-day workplaces takes precedence even over 7h night shift
+  if (isErevYomKippur && settings.workweekType !== '6_days') {
+    return ISRAEL_LABOR_LAW_2026.DAILY_EREV_YOM_KIPPUR_MIN; // 6h
+  }
+
   if (isNightShift) {
     return ISRAEL_LABOR_LAW_2026.DAILY_NIGHT_SHIFT_MIN; // 7h
   }
 
   if (isHolidayEve) {
-    // Erev Yom Kippur statutory 6-hour day in 5-day workplaces
-    if (isErevYomKippur && settings.workweekType !== '6_days') {
-      return ISRAEL_LABOR_LAW_2026.DAILY_EREV_YOM_KIPPUR_MIN; // 6h
-    }
     // Section 2 of Hours of Work and Rest Law: 6-day holiday eve is always capped at 7h
     if (settings.workweekType === '6_days') {
       return ISRAEL_LABOR_LAW_2026.DAILY_6DAY_EVE_MIN; // 7h
@@ -650,10 +883,61 @@ export function getDailyThresholdMinutes(shift, dayOfWeek, isNightShift, autoHol
 }
 
 /**
- * Build raw timing geometry for a shift.
+ * Default statutory paid daily hours for paid leave entries (vacation / sick / holiday_pay / miluim).
+ */
+export function getDefaultLeaveDayHours(settings = {}) {
+  const s = normalizeSettings(settings);
+  if (s.workweekType === '6_days' || s.workweekType === '5_days_40h') return 8;
+  // Standard 5-day 42h workweek average daily hours: 42 / 5 = 8.4h
+  return 8.4;
+}
+
+/**
+ * Build raw timing geometry for a shift (or non-work paid leave entry),
+ * including real-world Israel DST transitions (+60m fall-back / -60m spring-forward).
  */
 function prepareShift(shift, settings) {
   const dateInfo = parseDateYMD(shift.date);
+  const autoHolidayInfo = getIsraeliHolidayInfo(shift.date);
+  const weekStartDayNumber = dateInfo.dayNumber - dateInfo.dayOfWeek;
+  const entryType = ENTRY_TYPE_IDS.includes(shift.entryType) ? shift.entryType : 'work';
+
+  if (entryType !== 'work') {
+    const rawPaidH = Number(shift.paidHours);
+    const paidHours =
+      entryType === 'miluim'
+        ? 0
+        : Number.isFinite(rawPaidH) && rawPaidH > 0
+          ? Math.min(24, rawPaidH)
+          : getDefaultLeaveDayHours(settings);
+    const paidMinutes = Math.round(paidHours * 60);
+    const startAbs = dateInfo.dayNumber * 1440 + 8 * 60;
+    return {
+      ...shift,
+      entryType,
+      paidHours,
+      dateInfo,
+      autoHolidayInfo,
+      crossesMidnight: false,
+      startAbs,
+      endAbs: startAbs + paidMinutes,
+      grossMinutes: paidMinutes,
+      rawBreakMin: 0,
+      isBreakPaid: true,
+      unpaidBreakMin: 0,
+      netMinutes: paidMinutes,
+      breakStartAbs: startAbs,
+      breakEndAbs: startAbs,
+      nightWindowMinutes: 0,
+      isNightShift: false,
+      dstDeltaMin: 0,
+      workMinuteSequence: [],
+      dailyThresholdMin: paidMinutes,
+      weekStartDayNumber,
+      weekKey: dayNumberToYMD(weekStartDayNumber),
+    };
+  }
+
   const startMin = parseTimeHM(shift.startTime);
   let endMin = parseTimeHM(shift.endTime);
   const crossesMidnight = endMin <= startMin;
@@ -663,41 +947,77 @@ function prepareShift(shift, settings) {
 
   const startAbs = dateInfo.dayNumber * 1440 + startMin;
   const endAbs = dateInfo.dayNumber * 1440 + endMin;
-  const grossMinutes = Math.max(0, endAbs - startAbs);
+  const wallMinutes = Math.max(0, endAbs - startAbs);
+  const dstDeltaMin = getIsraelDstDeltaMinutes(shift.date, startMin, endMin);
 
-  // Determine unpaid break minutes
+  // Build exact sequence of local wall-clock minutes worked, accounting for Israel DST transitions at 02:00
+  const transitionDayStart = (dateInfo.dayNumber + 1) * 1440;
+  const rawSequence = [];
+  if (dstDeltaMin === 60) {
+    // Fall-back (IDT -> IST): 01:00–02:00 occurs twice
+    const repeatStart = transitionDayStart + 60;
+    const repeatEnd = transitionDayStart + 120;
+    for (let m = startAbs; m < endAbs; m++) {
+      rawSequence.push(m);
+      if (m === repeatEnd - 1 && startAbs <= repeatStart && endAbs >= repeatEnd) {
+        for (let r = repeatStart; r < repeatEnd; r++) {
+          rawSequence.push(r);
+        }
+      }
+    }
+  } else if (dstDeltaMin === -60) {
+    // Spring-forward (IST -> IDT): 02:00–03:00 does not exist
+    const skipStart = transitionDayStart + 120;
+    const skipEnd = transitionDayStart + 180;
+    for (let m = startAbs; m < endAbs; m++) {
+      if (m >= skipStart && m < skipEnd) continue;
+      rawSequence.push(m);
+    }
+  } else {
+    for (let m = startAbs; m < endAbs; m++) {
+      rawSequence.push(m);
+    }
+  }
+
+  const grossMinutes = rawSequence.length;
+
+  // Determine unpaid break minutes safely (guard against NaN / negative)
   const isBreakPaid = shift.breakPaid !== undefined ? Boolean(shift.breakPaid) : Boolean(settings.breakPaid);
-  let rawBreakMin = shift.breakMinutes !== undefined && shift.breakMinutes !== null && shift.breakMinutes !== ''
-    ? Math.max(0, Math.round(Number(shift.breakMinutes)))
-    : Math.max(0, Math.round(Number(settings.defaultBreakMinutes || 0)));
+  const parsedBreak =
+    shift.breakMinutes !== undefined && shift.breakMinutes !== null && shift.breakMinutes !== ''
+      ? Number(shift.breakMinutes)
+      : Number(settings.defaultBreakMinutes || 0);
+  let rawBreakMin = Number.isFinite(parsedBreak) ? Math.max(0, Math.round(parsedBreak)) : 0;
 
   if (rawBreakMin === 0 && settings.autoBreakOver6h && grossMinutes > 360) {
-    rawBreakMin = Math.max(0, Math.round(Number(settings.autoBreakMinutes || 30)));
+    const autoB = Number(settings.autoBreakMinutes || 30);
+    rawBreakMin = Number.isFinite(autoB) ? Math.max(0, Math.round(autoB)) : 30;
   }
 
   const unpaidBreakMin = isBreakPaid ? 0 : Math.min(rawBreakMin, grossMinutes);
   const netMinutes = Math.max(0, grossMinutes - unpaidBreakMin);
 
   // Excise unpaid break around shift midpoint so partial Shabbat/holiday/night windows stay fair
-  const breakStartAbs = startAbs + Math.floor((grossMinutes - unpaidBreakMin) / 2);
-  const breakEndAbs = breakStartAbs + unpaidBreakMin;
+  const breakStartIdx = Math.floor((grossMinutes - unpaidBreakMin) / 2);
+  const breakEndIdx = breakStartIdx + unpaidBreakMin;
+  const breakStartAbs = startAbs + Math.floor((wallMinutes - Math.min(unpaidBreakMin, wallMinutes)) / 2);
+  const breakEndAbs = breakStartAbs + Math.min(unpaidBreakMin, wallMinutes);
 
-  // Count net working minutes inside 22:00 - 06:00 for statutory night shift detection
+  const workMinuteSequence = [];
   let nightWindowMinutes = 0;
-  for (let m = startAbs; m < endAbs; m++) {
-    if (m >= breakStartAbs && m < breakEndAbs) continue;
-    if (isNightWindowMinute(m)) nightWindowMinutes++;
+  for (let i = 0; i < rawSequence.length; i++) {
+    if (i >= breakStartIdx && i < breakEndIdx) continue;
+    const absMin = rawSequence[i];
+    workMinuteSequence.push(absMin);
+    if (isNightWindowMinute(absMin)) nightWindowMinutes++;
   }
 
-  const autoHolidayInfo = getIsraeliHolidayInfo(shift.date);
   const isNightShift = nightWindowMinutes >= ISRAEL_LABOR_LAW_2026.NIGHT_QUALIFY_MIN;
   const dailyThresholdMin = getDailyThresholdMinutes(shift, dateInfo.dayOfWeek, isNightShift, autoHolidayInfo, settings);
 
-  // Israeli workweek starts Sunday (dayOfWeek === 0)
-  const weekStartDayNumber = dateInfo.dayNumber - dateInfo.dayOfWeek;
-
   return {
     ...shift,
+    entryType: 'work',
     dateInfo,
     autoHolidayInfo,
     crossesMidnight,
@@ -712,6 +1032,8 @@ function prepareShift(shift, settings) {
     breakEndAbs,
     nightWindowMinutes,
     isNightShift,
+    dstDeltaMin,
+    workMinuteSequence,
     dailyThresholdMin,
     weekStartDayNumber,
     weekKey: dayNumberToYMD(weekStartDayNumber),
@@ -752,30 +1074,50 @@ export function summarizePayrollSubset({
 
   const effectiveRefYmd =
     referenceYmd ||
-    (calculatedShifts.length > 0 ? calculatedShifts[calculatedShifts.length - 1].date : new Date().toISOString().slice(0, 10));
+    (calculatedShifts.length > 0 ? calculatedShifts[calculatedShifts.length - 1].date : getLocalTodayYMD());
   const activeMinWage = getMinimumWageForSettings(settings, effectiveRefYmd);
 
   const totalBuckets = createEmptyBuckets();
   const uniqueWorkDates = new Set();
   const travelEligibleDates = new Set();
+  let workedNetMinutes = 0;
+
+  const leaveSummary = {
+    vacationDays: 0,
+    sickDays: 0,
+    holidayPayDays: 0,
+    miluimDays: 0,
+    totalLeavePay: 0,
+  };
 
   for (const s of calculatedShifts) {
-    if (s.netMinutes > 0) {
-      uniqueWorkDates.add(s.date);
-      // Clause 17: company-organized shuttles waive daily travel pay & travel pension
-      const isShuttle =
-        s.usedCompanyShuttle !== undefined && s.usedCompanyShuttle !== null
-          ? Boolean(s.usedCompanyShuttle)
-          : Boolean(settings.useCompanyShuttle);
-      if (!isShuttle) {
-        travelEligibleDates.add(s.date);
+    const isWork = !s.entryType || s.entryType === 'work';
+    if (isWork) {
+      workedNetMinutes += s.netMinutes;
+      if (s.netMinutes > 0) {
+        uniqueWorkDates.add(s.date);
+        // Clause 17: company-organized shuttles waive daily travel pay & travel pension
+        const isShuttle =
+          s.usedCompanyShuttle !== undefined && s.usedCompanyShuttle !== null
+            ? Boolean(s.usedCompanyShuttle)
+            : Boolean(settings.useCompanyShuttle);
+        if (!isShuttle) {
+          travelEligibleDates.add(s.date);
+        }
       }
+    } else {
+      if (s.entryType === 'vacation') leaveSummary.vacationDays += 1;
+      else if (s.entryType === 'sick') leaveSummary.sickDays += 1;
+      else if (s.entryType === 'holiday_pay') leaveSummary.holidayPayDays += 1;
+      else if (s.entryType === 'miluim') leaveSummary.miluimDays += 1;
+      leaveSummary.totalLeavePay += Number(s.totalPay || 0);
     }
     for (const [k, b] of Object.entries(s.buckets)) {
       totalBuckets[k].minutes += b.minutes;
       totalBuckets[k].pay += b.pay;
     }
   }
+  leaveSummary.totalLeavePay = round2(leaveSummary.totalLeavePay);
 
   const totalNetMinutes = calculatedShifts.reduce((acc, s) => acc + s.netMinutes, 0);
   const totalGrossMinutes = calculatedShifts.reduce((acc, s) => acc + s.grossMinutes, 0);
@@ -785,10 +1127,12 @@ export function summarizePayrollSubset({
   const regularBasePay = calculatedShifts.reduce((acc, s) => acc + s.regularBasePay, 0);
   const weekdayRegularPay = totalBuckets.regular100.pay;
 
-  // Clause 26: optional written monthly global overtime compensation (active only in months with worked shifts)
-  const globalOvertimePay = calculatedShifts.length > 0 ? Math.max(0, Number(settings.globalOvertimePay || 0)) : 0;
+  // Clause 26: optional written monthly global overtime compensation (active only in months with actual worked hours)
+  const globalOvertimePay = workedNetMinutes > 0 ? Math.max(0, Number(settings.globalOvertimePay || 0)) : 0;
   const effectiveWorkPay = totalWorkPay + globalOvertimePay;
-  const otAndRestPay = Math.max(0, totalWorkPay - weekdayRegularPay) + globalOvertimePay;
+  // Security Severance Split: 8.33% on regular base pay (including 100% base portion of rest150),
+  // 6% on overtime + 50% Shabbat/holiday supplement + global OT
+  const otAndRestPay = Math.max(0, totalWorkPay - regularBasePay) + globalOvertimePay;
 
   const uniqueDaysWorked = uniqueWorkDates.size;
   const travelDaysWorked = travelEligibleDates.size;
@@ -829,7 +1173,7 @@ export function summarizePayrollSubset({
     grossTotal: round2(grandTotalPay),
     workPay: round2(effectiveWorkPay),
     regularBasePay: round2(regularBasePay),
-    weekdayRegularPay: round2(weekdayRegularPay),
+    weekdayRegularPay: round2(regularBasePay),
     otAndRestPay: round2(otAndRestPay),
     travelPay: round2(travelPay),
     havraaPay: round2(havraaPay),
@@ -848,6 +1192,26 @@ export function summarizePayrollSubset({
       detail: isSecurity
         ? `לפי צו ההרחבה בענף השמירה והאבטחה (${activeMinWage.periodLabel}), שכר המינימום לדרגת "${activeMinWage.roleName}" הוא ${activeMinWage.hourly.toFixed(2)} ₪ לשעה (${activeMinWage.monthly.toLocaleString('he-IL')} ₪ לחודש). השכר המוגדר כעת הוא ${baseHourlyRate.toFixed(2)} ₪ לשעה.`
         : `שכר המינימום החוקי בישראל (${activeMinWage.periodLabel}) הוא ${activeMinWage.hourly.toFixed(2)} ₪ לשעה (${activeMinWage.monthly.toLocaleString('he-IL')} ₪ לחודש). השכר המוגדר כעת הוא ${baseHourlyRate.toFixed(2)} ₪ לשעה.`,
+    });
+  }
+
+  // Warn if both globalOvertimePay AND hourly overtime were calculated in the same month
+  if (globalOvertimePay > 0 && totalOtMinutes > 0) {
+    insights.push({
+      id: 'global_ot_overlap',
+      severity: 'info',
+      title: 'גמול שעות נוספות גלובלי + שעות נוספות בפועל באותו חודש',
+      detail: `הוגדר גמול ש"נ גלובלי (${globalOvertimePay.toLocaleString('he-IL')} ₪) ובנוסף חושבו ${(totalOtMinutes / 60).toFixed(1)} שעות נוספות בפועל. ברוב ההסכמים הגמול הגלובלי מחליף תשלום שעתי על ש"נ עד המכסה שסוכמה — ודא שאין כפל.`,
+    });
+  }
+
+  const overlappingShifts = calculatedShifts.filter((s) => s.overlapWarning);
+  if (overlappingShifts.length > 0) {
+    insights.push({
+      id: 'overlapping_shifts',
+      severity: 'warning',
+      title: `זוהו ${overlappingShifts.length} משמרות עם חפיפת שעות`,
+      detail: 'ישנן שתי משמרות או יותר שהשעות שלהן חופפות זו לזו. בדוק את שעות הכניסה והיציאה כדי למנוע ספירה כפולה של שעות עבודה.',
     });
   }
 
@@ -871,7 +1235,7 @@ export function summarizePayrollSubset({
       });
     }
   } else {
-    const over12Shifts = calculatedShifts.filter((s) => s.netMinutes > ISRAEL_LABOR_LAW_2026.MAX_DAILY_HOURS_LEGAL * 60);
+    const over12Shifts = calculatedShifts.filter((s) => (!s.entryType || s.entryType === 'work') && s.netMinutes > ISRAEL_LABOR_LAW_2026.MAX_DAILY_HOURS_LEGAL * 60);
     if (over12Shifts.length > 0) {
       insights.push({
         id: 'max_daily_12h',
@@ -883,7 +1247,7 @@ export function summarizePayrollSubset({
   }
 
   if (isSecurity) {
-    const unpaidBreakShifts = calculatedShifts.filter((s) => s.unpaidBreakMin > 0);
+    const unpaidBreakShifts = calculatedShifts.filter((s) => (!s.entryType || s.entryType === 'work') && s.unpaidBreakMin > 0);
     if (unpaidBreakShifts.length > 0) {
       insights.push({
         id: 'security_unpaid_break',
@@ -910,7 +1274,7 @@ export function summarizePayrollSubset({
   if (
     isSecurity &&
     settings.employmentStartDate &&
-    /^\d{4}-\d{2}-\d{2}$/.test(String(settings.employmentStartDate)) &&
+    isValidYMDString(String(settings.employmentStartDate)) &&
     calculatedShifts.length > 0
   ) {
     const startDate = String(settings.employmentStartDate);
@@ -940,6 +1304,7 @@ export function summarizePayrollSubset({
     activeMinWage,
     workweekConfig,
     havraa,
+    leaveSummary,
     netEstimate,
     insights,
     totals: {
@@ -966,6 +1331,7 @@ export function summarizePayrollSubset({
       grandTotalPay: round2(grandTotalPay),
       avgEffectiveHourly: totalNetMinutes > 0 ? round2(effectiveWorkPay / (totalNetMinutes / 60)) : round2(baseHourlyRate),
       fullTimeProgressPct: Math.min(150, Math.round((totalNetMinutes / (workweekConfig.monthlyHours * 60)) * 100)),
+      leaveSummary,
       buckets: roundedBuckets,
     },
   };
@@ -982,9 +1348,9 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
   const baseHourlyRate = getEffectiveHourlyRate(settings);
   const resolveHolidayTimes = (ymd) => getEffectiveShabbatTimesForDate(ymd, settings);
 
-  // Prepare & sort shifts chronologically
+  // Prepare & sort shifts chronologically (allow leave entries even without startTime/endTime)
   const prepared = shifts
-    .filter((s) => s && s.date && s.startTime && s.endTime)
+    .filter((s) => s && isValidYMDString(String(s.date || '')) && ((s.entryType && s.entryType !== 'work') || (s.startTime && s.endTime)))
     .map((s) => prepareShift(s, settings))
     .sort((a, b) => a.startAbs - b.startAbs || String(a.id || '').localeCompare(String(b.id || '')));
 
@@ -1009,11 +1375,16 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     return weeklyState.get(weekKey);
   };
 
-  // Track continuous shifts (< 8h rest between shifts)
+  // Track continuous work shifts (< 8h rest or same calendar day)
   let prevEndAbs = null;
+  let prevWorkDate = null;
   let prevDailyWorkMin = 0;
   let prevDailyOtMin = 0;
   let prevThresholdMin = 0;
+
+  // Track consecutive sick days (Israeli Sick Pay Law: Day 1=0%, Day 2=50%, Day 3=50%, Day 4+=100%)
+  let prevSickDayNumber = null;
+  let sickStreak = 0;
 
   const calculatedShifts = [];
   const { eveDow, restDow, afterRestDow } = getRestDayIndices(settings.restDay);
@@ -1021,26 +1392,6 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
   for (const shift of prepared) {
     const week = getWeek(shift.weekKey, shift.weekStartDayNumber);
     const buckets = createEmptyBuckets();
-
-    // Check <8h rest rule from previous shift
-    let restGapMinutes = null;
-    let shortRestWarning = false;
-    let continuedFromPrevious = false;
-
-    if (prevEndAbs !== null) {
-      const gap = shift.startAbs - prevEndAbs;
-      if (gap >= 0 && gap < ISRAEL_LABOR_LAW_2026.MIN_REST_BETWEEN_SHIFTS_MIN) {
-        restGapMinutes = gap;
-        shortRestWarning = true;
-        if (settings.enforce8hRestRule) {
-          continuedFromPrevious = true;
-        }
-      }
-    }
-
-    let dailyWorkMin = continuedFromPrevious ? prevDailyWorkMin : 0;
-    let dailyOtMin = continuedFromPrevious ? prevDailyOtMin : 0;
-    const activeThresholdMin = continuedFromPrevious ? prevThresholdMin : shift.dailyThresholdMin;
 
     // Per-shift custom base hourly rate override (if provided and > 0)
     const rawCustomRate =
@@ -1051,6 +1402,113 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
         : NaN;
     const hasCustomRate = Number.isFinite(rawCustomRate) && rawCustomRate > 0;
     const shiftBaseHourly = hasCustomRate ? rawCustomRate : baseHourlyRate;
+
+    // --- Handle non-work paid leave entries (vacation / sick / holiday_pay / miluim) ---
+    if (shift.entryType !== 'work') {
+      const tags = [];
+      const warnings = [];
+      let payMultiplier = 1.0;
+      let sickDayIndex = null;
+
+      if (shift.entryType === 'sick') {
+        if (prevSickDayNumber !== null && shift.dateInfo.dayNumber - prevSickDayNumber === 1) {
+          sickStreak += 1;
+        } else if (prevSickDayNumber !== null && shift.dateInfo.dayNumber === prevSickDayNumber) {
+          // Same day duplicate sick entry keeps current streak
+        } else {
+          sickStreak = 1;
+        }
+        prevSickDayNumber = shift.dateInfo.dayNumber;
+        sickDayIndex = sickStreak;
+        payMultiplier = sickStreak === 1 ? 0 : sickStreak <= 3 ? 0.5 : 1.0;
+        const pctLbl = `${Math.round(payMultiplier * 100)}%`;
+        tags.push({
+          id: 'leave_sick',
+          label: `יום מחלה #${sickStreak} (${pctLbl})`,
+          tone: payMultiplier === 0 ? 'neutral' : 'tertiary',
+        });
+      } else if (shift.entryType === 'vacation') {
+        tags.push({ id: 'leave_vacation', label: 'יום חופשה בתשלום (100%)', tone: 'secondary' });
+      } else if (shift.entryType === 'holiday_pay') {
+        tags.push({ id: 'leave_holiday_pay', label: 'דמי חג בתשלום (100%)', tone: 'secondary' });
+        if (
+          settings.employmentStartDate &&
+          isValidYMDString(String(settings.employmentStartDate)) &&
+          shift.date < addMonthsYMD(String(settings.employmentStartDate), 3)
+        ) {
+          warnings.push('דמי חג משולמים לפי החוק לעובד שעתי/יומי לאחר 3 חודשי ותק במקום העבודה (אלא אם הוסכם אחרת).');
+        }
+      } else if (shift.entryType === 'miluim') {
+        payMultiplier = 0;
+        tags.push({ id: 'leave_miluim', label: 'יום מילואים (+1 יום לחלון מועדפת)', tone: 'primary' });
+      }
+
+      const leavePay = round2((shift.netMinutes / 60) * shiftBaseHourly * payMultiplier);
+      buckets.regular100.minutes = shift.netMinutes;
+      buckets.regular100.pay = leavePay;
+
+      calculatedShifts.push({
+        ...shift,
+        zmanim: resolveHolidayTimes(shift.date),
+        buckets,
+        totalPay: leavePay,
+        baseHourlyRate: round2(shiftBaseHourly),
+        hasCustomRate,
+        customHourlyRate: hasCustomRate ? round2(shiftBaseHourly) : null,
+        regularBasePay: leavePay,
+        effectiveHourlyRate: round2(shiftBaseHourly * payMultiplier),
+        sickDayIndex,
+        sickPayRate: shift.entryType === 'sick' ? payMultiplier : null,
+        otMinutes: 0,
+        dailyOtMinutesInShift: 0,
+        weeklyOtMinutesInShift: 0,
+        restMinutesCount: 0,
+        shabbatMinutesCount: 0,
+        statutoryHolidayMinutesCount: 0,
+        detectedHolidayNames: [],
+        nonStatutoryHolidayName: null,
+        restGapMinutes: null,
+        shortRestWarning: false,
+        overlapWarning: false,
+        continuedFromPrevious: false,
+        overSecurityDailyLimit: false,
+        isErevYomKippur: false,
+        activeThresholdMin: shift.dailyThresholdMin,
+        tags,
+        warnings,
+      });
+      continue;
+    }
+
+    // --- Work shift calculation ---
+    let restGapMinutes = null;
+    let shortRestWarning = false;
+    let overlapWarning = false;
+    let continuedFromPrevious = false;
+    const isSameCalendarDay = prevWorkDate !== null && shift.date === prevWorkDate;
+
+    if (prevEndAbs !== null) {
+      const gap = shift.startAbs - prevEndAbs;
+      if (gap < 0) {
+        overlapWarning = true;
+        continuedFromPrevious = true;
+      } else if (gap < ISRAEL_LABOR_LAW_2026.MIN_REST_BETWEEN_SHIFTS_MIN) {
+        restGapMinutes = gap;
+        shortRestWarning = true;
+        if (settings.enforce8hRestRule || isSameCalendarDay) {
+          continuedFromPrevious = true;
+        }
+      } else if (isSameCalendarDay) {
+        // Split shift on the same calendar workday accumulates toward the same daily OT threshold
+        continuedFromPrevious = true;
+      }
+    }
+
+    let dailyWorkMin = continuedFromPrevious ? prevDailyWorkMin : 0;
+    let dailyOtMin = continuedFromPrevious ? prevDailyOtMin : 0;
+    const activeThresholdMin = continuedFromPrevious
+      ? Math.min(prevThresholdMin, shift.dailyThresholdMin)
+      : shift.dailyThresholdMin;
 
     // Effective hourly rate (includes optional contractual night shift premium if configured)
     const nightMultiplier = shift.isNightShift && Number(settings.nightBonusPercent) > 0
@@ -1069,10 +1527,7 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     const shiftZmanim = resolveHolidayTimes(shift.date);
     const holidayEveStartAbs = shift.dateInfo.dayNumber * 1440 + shiftZmanim.entryMin;
 
-    for (let m = shift.startAbs; m < shift.endAbs; m++) {
-      // Skip unpaid break window
-      if (m >= shift.breakStartAbs && m < shift.breakEndAbs) continue;
-
+    for (const m of shift.workMinuteSequence) {
       // Determine if this minute is in Shabbat / weekly rest / Israeli statutory holiday
       let isRestOrHoliday = false;
       if (shift.dayType === 'weekday_only') {
@@ -1157,8 +1612,9 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     week.shiftCount += 1;
     if (shift.isNightShift) week.hasNightShift = true;
 
-    // Update continuous shift state
-    prevEndAbs = shift.endAbs;
+    // Update continuous shift state (prevEndAbs never moves backwards on enveloped overlaps)
+    prevEndAbs = prevEndAbs === null ? shift.endAbs : Math.max(prevEndAbs, shift.endAbs);
+    prevWorkDate = shift.date;
     prevDailyWorkMin = dailyWorkMin;
     prevDailyOtMin = dailyOtMin;
     prevThresholdMin = activeThresholdMin;
@@ -1166,6 +1622,11 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     // Build descriptive tags for display
     const tags = [];
     if (shift.isNightShift) tags.push({ id: 'night', label: 'משמרת לילה (תקן 7ש׳)', tone: 'secondary' });
+    if (shift.dstDeltaMin === 60) {
+      tags.push({ id: 'dst_fallback', label: 'מעבר שעון חורף (+1ש׳ בפועל)', tone: 'primary' });
+    } else if (shift.dstDeltaMin === -60) {
+      tags.push({ id: 'dst_spring', label: 'מעבר שעון קיץ (-1ש׳ בפועל)', tone: 'neutral' });
+    }
 
     const isAutoEve =
       shift.dayType === 'regular' &&
@@ -1242,13 +1703,17 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     if (weeklyOtMinutesInShift > 0) {
       tags.push({ id: 'weekly_ot', label: `שעות נוספות שבועיות (>${workweekConfig.weeklyCapHours}ש׳)`, tone: 'primary' });
     }
-    if (shortRestWarning) {
+    if (overlapWarning) {
+      tags.push({ id: 'overlap', label: 'חפיפת שעות עם משמרת קודמת', tone: 'error' });
+    } else if (shortRestWarning) {
       const gapH = (restGapMinutes / 60).toFixed(1);
       tags.push({
         id: 'short_rest',
         label: continuedFromPrevious ? `המשך משמרת (${gapH}ש׳ מנוחה)` : `פחות מ-8ש׳ מנוחה (${gapH}ש׳)`,
         tone: 'error',
       });
+    } else if (continuedFromPrevious && isSameCalendarDay) {
+      tags.push({ id: 'split_shift', label: 'משמרת מפוצלת (אותו יום)', tone: 'secondary' });
     }
     if (hasCustomRate) {
       const rateDisplay = Number.isInteger(shiftBaseHourly)
@@ -1263,13 +1728,16 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
 
     // Shift-level legal warnings
     const warnings = [];
+    if (overlapWarning) {
+      warnings.push('קיימת חפיפת שעות עם משמרת קודמת — בדוק את שעות הכניסה והיציאה כדי למנוע כפילות.');
+    }
     let overSecurityDailyLimit = false;
     if (isSecurity) {
       const maxDailyOtH =
         isRestEve || isHolidayEve
           ? SECURITY_SECTOR_LAW_2026.MAX_DAILY_OT_EVE
           : SECURITY_SECTOR_LAW_2026.MAX_DAILY_OT_REGULAR;
-      if (dailyOtMinutesInShift > maxDailyOtH * 60) {
+      if (dailyOtMin > maxDailyOtH * 60) {
         overSecurityDailyLimit = true;
         warnings.push(
           isRestEve || isHolidayEve
@@ -1315,7 +1783,7 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     }
 
     const shiftRegularMinutes = buckets.regular100.minutes + buckets.rest150.minutes;
-    const shiftRegularBasePay = round2((shiftRegularMinutes / 60) * shiftBaseHourly);
+    const shiftRegularBasePay = round2((shiftRegularMinutes / 60) * shiftEffectiveHourly);
 
     calculatedShifts.push({
       ...shift,
@@ -1338,6 +1806,7 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
         shift.autoHolidayInfo?.kind === 'non_statutory' ? shift.autoHolidayInfo.name : null,
       restGapMinutes,
       shortRestWarning,
+      overlapWarning,
       continuedFromPrevious,
       overSecurityDailyLimit,
       isErevYomKippur,
@@ -1471,14 +1940,22 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
  */
 export function previewSingleShift(candidateShift, existingShifts = [], settings = {}) {
   const tempId = '__preview_shift__';
-  const filtered = existingShifts.filter((s) => s.id !== candidateShift.id);
-  const merged = [...filtered, { ...candidateShift, id: tempId }];
+  // Scope preview to shifts within ±14 days so typing doesn't recalculate multi-year history
+  const refDay = parseDateYMD(candidateShift.date).dayNumber;
+  const nearby = existingShifts.filter((s) => {
+    if (!s || s.id === candidateShift.id || !s.date) return false;
+    const d = parseDateYMD(s.date).dayNumber;
+    return Math.abs(d - refDay) <= 14;
+  });
+  const merged = [...nearby, { ...candidateShift, id: tempId }];
   const result = calculatePayroll(merged, settings, { referenceYmd: candidateShift.date });
   return result.shifts.find((s) => s.id === tempId) || null;
 }
 
 export function round2(n) {
-  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
 }
 
 export function formatMinutesToHM(minutes) {

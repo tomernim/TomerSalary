@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from './israeliLaborLaw.js';
 const RUNTIME_CONFIG_KEY = 'sachar_firebase_runtime_config_v1';
 const LOCAL_SETTINGS_KEY = 'sachar_local_settings_v1';
 const LOCAL_SHIFTS_KEY = 'sachar_local_shifts_v1';
+const LOCAL_TEMPLATES_KEY = 'sachar_local_templates_v1';
 
 let appInstance = null;
 let authInstance = null;
@@ -16,19 +17,27 @@ let activeConfigSource = 'none'; // 'env' | 'runtime' | 'none'
 
 let authSdkPromise = null;
 let firestoreSdkPromise = null;
+let initAuthInFlight = null;
+let initFirestoreInFlight = null;
 
 function loadFirebaseAuthSdk() {
   if (!authSdkPromise) {
-    authSdkPromise = Promise.all([import('firebase/app'), import('firebase/auth')]).then(
-      ([appMod, authMod]) => ({ appMod, authMod }),
-    );
+    authSdkPromise = Promise.all([import('firebase/app'), import('firebase/auth')])
+      .then(([appMod, authMod]) => ({ appMod, authMod }))
+      .catch((err) => {
+        authSdkPromise = null; // Allow retry after reconnecting online
+        throw err;
+      });
   }
   return authSdkPromise;
 }
 
 function loadFirestoreSdk() {
   if (!firestoreSdkPromise) {
-    firestoreSdkPromise = import('firebase/firestore');
+    firestoreSdkPromise = import('firebase/firestore').catch((err) => {
+      firestoreSdkPromise = null; // Allow retry after reconnecting online
+      throw err;
+    });
   }
   return firestoreSdkPromise;
 }
@@ -73,10 +82,11 @@ export function readRuntimeConfig() {
  * Save runtime Firebase config and initialize Firebase immediately.
  */
 export async function saveRuntimeConfig(configObj) {
+  const projectId = String(configObj.projectId || '').trim();
   const cleaned = {
     apiKey: String(configObj.apiKey || '').trim(),
-    authDomain: String(configObj.authDomain || `${configObj.projectId}.firebaseapp.com`).trim(),
-    projectId: String(configObj.projectId || '').trim(),
+    authDomain: String(configObj.authDomain || (projectId ? `${projectId}.firebaseapp.com` : '')).trim(),
+    projectId,
     storageBucket: String(configObj.storageBucket || '').trim(),
     messagingSenderId: String(configObj.messagingSenderId || '').trim(),
     appId: String(configObj.appId || '').trim(),
@@ -86,13 +96,21 @@ export async function saveRuntimeConfig(configObj) {
     throw new Error('חסרים שדות חובה: apiKey, projectId ו-appId');
   }
 
-  localStorage.setItem(RUNTIME_CONFIG_KEY, JSON.stringify(cleaned));
+  try {
+    localStorage.setItem(RUNTIME_CONFIG_KEY, JSON.stringify(cleaned));
+  } catch {
+    throw new Error('אין אפשרות לשמור באחסון הדפדפן (מצב פרטי או אחסון מלא).');
+  }
   await resetAndInitFirebase();
   return cleaned;
 }
 
 export async function clearRuntimeConfig() {
-  localStorage.removeItem(RUNTIME_CONFIG_KEY);
+  try {
+    localStorage.removeItem(RUNTIME_CONFIG_KEY);
+  } catch {
+    // ignore restricted storage
+  }
   await resetAndInitFirebase();
 }
 
@@ -105,6 +123,17 @@ export function getActiveFirebaseConfig() {
 }
 
 export async function resetAndInitFirebase() {
+  initAuthInFlight = null;
+  initFirestoreInFlight = null;
+  if (dbInstance) {
+    try {
+      const fsMod = await loadFirestoreSdk();
+      await fsMod.terminate(dbInstance);
+    } catch {
+      // ignore if already terminated
+    }
+    dbInstance = null;
+  }
   if (appInstance) {
     try {
       const { appMod } = await loadFirebaseAuthSdk();
@@ -114,7 +143,6 @@ export async function resetAndInitFirebase() {
     }
     appInstance = null;
     authInstance = null;
-    dbInstance = null;
   }
   return ensureFirebaseAuth();
 }
@@ -131,41 +159,63 @@ async function ensureFirebaseAuth() {
     return { ready: false, source: 'none', app: null, auth: null, authMod: null };
   }
 
-  try {
-    const { appMod, authMod } = await loadFirebaseAuthSdk();
-    const existing = appMod.getApps().find((a) => a.name === 'sachar-expressive');
-    appInstance = existing || appMod.initializeApp(config, 'sachar-expressive');
-    authInstance = authMod.getAuth(appInstance);
-    activeConfigSource = source;
-    return { ready: true, source, app: appInstance, auth: authInstance, authMod };
-  } catch (err) {
-    console.error('Firebase init error:', err);
-    activeConfigSource = 'none';
-    return { ready: false, source: 'none', error: err, app: null, auth: null, authMod: null };
-  }
+  if (initAuthInFlight) return initAuthInFlight;
+
+  initAuthInFlight = (async () => {
+    try {
+      const { appMod, authMod } = await loadFirebaseAuthSdk();
+      const existing = appMod.getApps().find((a) => a.name === 'sachar-expressive');
+      appInstance = existing || appMod.initializeApp(config, 'sachar-expressive');
+      authInstance = authMod.getAuth(appInstance);
+      activeConfigSource = source;
+      return { ready: true, source, app: appInstance, auth: authInstance, authMod };
+    } catch (err) {
+      console.error('Firebase init error:', err);
+      activeConfigSource = 'none';
+      return { ready: false, source: 'none', error: err, app: null, auth: null, authMod: null };
+    } finally {
+      initAuthInFlight = null;
+    }
+  })();
+
+  return initAuthInFlight;
 }
 
 async function ensureFirestore() {
-  const base = await ensureFirebaseAuth();
-  if (!base.ready || !base.app) {
-    return { ready: false, db: null, fsMod: null };
+  if (dbInstance) {
+    const fsMod = await loadFirestoreSdk();
+    return { ready: true, db: dbInstance, fsMod };
   }
+  if (initFirestoreInFlight) return initFirestoreInFlight;
 
-  const fsMod = await loadFirestoreSdk();
-  if (!dbInstance) {
+  initFirestoreInFlight = (async () => {
     try {
-      dbInstance = fsMod.initializeFirestore(base.app, {
-        localCache: fsMod.persistentLocalCache({
-          tabManager: fsMod.persistentMultipleTabManager(),
-        }),
-      });
-    } catch {
-      // Fallback if Firestore was already initialized or IndexedDB is restricted
-      dbInstance = fsMod.getFirestore(base.app);
-    }
-  }
+      const base = await ensureFirebaseAuth();
+      if (!base.ready || !base.app) {
+        return { ready: false, db: null, fsMod: null, error: base.error };
+      }
 
-  return { ready: true, db: dbInstance, fsMod };
+      const fsMod = await loadFirestoreSdk();
+      if (!dbInstance) {
+        try {
+          dbInstance = fsMod.initializeFirestore(base.app, {
+            localCache: fsMod.persistentLocalCache({
+              tabManager: fsMod.persistentMultipleTabManager(),
+            }),
+          });
+        } catch {
+          // Fallback if Firestore was already initialized or IndexedDB is restricted
+          dbInstance = fsMod.getFirestore(base.app);
+        }
+      }
+
+      return { ready: true, db: dbInstance, fsMod };
+    } finally {
+      initFirestoreInFlight = null;
+    }
+  })();
+
+  return initFirestoreInFlight;
 }
 
 export function initFirebaseIfConfigured() {
@@ -178,7 +228,7 @@ export function isFirebaseReady() {
 }
 
 /**
- * Translate Firebase Auth error codes into clear Hebrew messages.
+ * Translate Firebase Auth & Firestore error codes into clear Hebrew messages.
  */
 export function translateFirebaseError(err) {
   const code = err?.code || '';
@@ -195,12 +245,14 @@ export function translateFirebaseError(err) {
     'auth/operation-not-allowed': 'שיטת התחברות זו אינה מופעלת בפרויקט ה-Firebase שלך (Authentication → Sign-in method).',
     'auth/network-request-failed': 'שגיאת רשת — בדוק חיבור לאינטרנט ונסה שוב.',
     'auth/api-key-not-valid.-please-pass-a-valid-api-key.': 'מפתח ה-API של Firebase אינו תקין.',
-    'permission-denied': 'אין הרשאת גישה ל-Firestore. ודא שהטמעת את קובץ firestore.rules בפרויקט.',
+    'permission-denied': 'אין הרשאת גישה ל-Firestore (חשבון Google לא מורשה או ערך שדה שחורג מהכללים).',
+    'unavailable': 'השירות לא זמין זמנית (אופליין) — השינויים יסונכרנו עם חזרת החיבור.',
+    'resource-exhausted': 'חריגה ממכסת הקריאות היומית של Firestore — נסה שוב מאוחר יותר.',
   };
   return map[code] || err?.message || 'אירעה שגיאה בחיבור ל-Firebase.';
 }
 
-export function subscribeAuth(callback) {
+export function subscribeAuth(callback, onError = null) {
   let active = true;
   let innerUnsub = null;
 
@@ -210,16 +262,23 @@ export function subscribeAuth(callback) {
     loadFirestoreSdk().catch(() => {});
   }
 
-  authPromise.then(({ ready, auth, authMod }) => {
-    if (!active) return;
-    if (!ready || !auth || !authMod) {
+  authPromise
+    .then(({ ready, auth, authMod, error }) => {
+      if (!active) return;
+      if (!ready || !auth || !authMod) {
+        if (error && onError) onError(error);
+        callback(null);
+        return;
+      }
+      innerUnsub = authMod.onAuthStateChanged(auth, (user) => {
+        if (active) callback(user);
+      });
+    })
+    .catch((err) => {
+      if (!active) return;
+      if (onError) onError(err);
       callback(null);
-      return;
-    }
-    innerUnsub = authMod.onAuthStateChanged(auth, (user) => {
-      if (active) callback(user);
     });
-  });
 
   return () => {
     active = false;
@@ -244,101 +303,177 @@ export async function logoutFirebase() {
 }
 
 /**
- * Subscribe to real-time user settings and shifts from Firestore (lazy-loaded SDK + IndexedDB cache).
+ * Subscribe to real-time user settings, shifts, and custom templates from Firestore.
  */
-export function subscribeCloudData(uid, { onSettings, onShifts, onError }) {
+export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = null, onError }) {
   if (!uid) return () => {};
   let active = true;
   let unsubSettings = null;
   let unsubShifts = null;
+  let unsubTemplates = null;
 
-  ensureFirestore().then(({ ready, db, fsMod }) => {
-    if (!active || !ready || !db || !fsMod) return;
+  ensureFirestore()
+    .then(({ ready, db, fsMod, error }) => {
+      if (!active) return;
+      if (!ready || !db || !fsMod) {
+        if (onError) onError(error || new Error('חיבור ל-Firestore נכשל (בדוק חיבור לרשת)'));
+        return;
+      }
 
-    const settingsRef = fsMod.doc(db, 'users', uid, 'meta', 'settings');
-    const shiftsRef = fsMod.collection(db, 'users', uid, 'shifts');
+      const settingsRef = fsMod.doc(db, 'users', uid, 'meta', 'settings');
+      const shiftsRef = fsMod.collection(db, 'users', uid, 'shifts');
+      const templatesRef = fsMod.collection(db, 'users', uid, 'templates');
 
-    unsubSettings = fsMod.onSnapshot(
-      settingsRef,
-      (snap) => {
-        if (!active) return;
-        if (snap.exists()) {
-          onSettings({ ...DEFAULT_SETTINGS, ...snap.data() });
-        } else {
-          onSettings(null);
-        }
-      },
-      (err) => active && onError && onError(err),
-    );
+      unsubSettings = fsMod.onSnapshot(
+        settingsRef,
+        (snap) => {
+          if (!active) return;
+          const meta = {
+            hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites),
+            fromCache: Boolean(snap.metadata?.fromCache),
+          };
+          if (snap.exists()) {
+            const raw = snap.data() || {};
+            const { updatedAt: _omit, ...cleanData } = raw;
+            onSettings({ ...DEFAULT_SETTINGS, ...cleanData }, meta);
+          } else {
+            onSettings(null, meta);
+          }
+        },
+        (err) => active && onError && onError(err),
+      );
 
-    unsubShifts = fsMod.onSnapshot(
-      shiftsRef,
-      (snap) => {
-        if (!active) return;
-        const list = [];
-        snap.forEach((docSnap) => {
-          list.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        onShifts(list);
-      },
-      (err) => active && onError && onError(err),
-    );
-  });
+      unsubShifts = fsMod.onSnapshot(
+        shiftsRef,
+        (snap) => {
+          if (!active) return;
+          const meta = {
+            hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites),
+            fromCache: Boolean(snap.metadata?.fromCache),
+          };
+          const list = [];
+          snap.forEach((docSnap) => {
+            const raw = docSnap.data() || {};
+            const { updatedAt: _omit, ...cleanShift } = raw;
+            list.push({ id: docSnap.id, ...cleanShift });
+          });
+          onShifts(list, meta);
+        },
+        (err) => active && onError && onError(err),
+      );
+
+      if (typeof onTemplates === 'function') {
+        unsubTemplates = fsMod.onSnapshot(
+          templatesRef,
+          (snap) => {
+            if (!active) return;
+            const list = [];
+            snap.forEach((docSnap) => {
+              const raw = docSnap.data() || {};
+              const { updatedAt: _omit, ...cleanTpl } = raw;
+              list.push({ id: docSnap.id, ...cleanTpl });
+            });
+            onTemplates(list);
+          },
+          (err) => active && onError && onError(err),
+        );
+      }
+    })
+    .catch((err) => {
+      if (active && onError) onError(err);
+    });
 
   return () => {
     active = false;
     if (unsubSettings) unsubSettings();
     if (unsubShifts) unsubShifts();
+    if (unsubTemplates) unsubTemplates();
   };
 }
 
 export async function saveCloudSettings(uid, settings) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) return;
+  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין לשמירת הגדרות');
+  const { updatedAt: _omit, ...cleanPatch } = settings || {};
   const ref = fsMod.doc(db, 'users', uid, 'meta', 'settings');
-  await fsMod.setDoc(ref, { ...settings, updatedAt: fsMod.serverTimestamp() }, { merge: true });
+  await fsMod.setDoc(ref, { ...cleanPatch, updatedAt: fsMod.serverTimestamp() }, { merge: true });
 }
 
 export async function upsertCloudShift(uid, shift) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) return;
+  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין לשמירת משמרת');
   const ref = fsMod.doc(db, 'users', uid, 'shifts', shift.id);
-  const { id, ...payload } = shift;
-  await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() }, { merge: true });
+  const { id, updatedAt: _omit, ...payload } = shift;
+  await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() });
 }
 
 export async function deleteCloudShift(uid, shiftId) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) return;
+  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין למחיקת משמרת');
   await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'shifts', shiftId));
+}
+
+export async function upsertCloudTemplate(uid, template) {
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין לשמירת תבנית');
+  const ref = fsMod.doc(db, 'users', uid, 'templates', template.id);
+  const { id, updatedAt: _omit, ...payload } = template;
+  await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() });
+}
+
+export async function deleteCloudTemplate(uid, templateId) {
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין למחיקת תבנית');
+  await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'templates', templateId));
+}
+
+const FIRESTORE_BATCH_CHUNK = 450;
+
+export async function batchUpsertCloudTemplates(uid, templates) {
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid || !templates?.length) return;
+  for (let i = 0; i < templates.length; i += FIRESTORE_BATCH_CHUNK) {
+    const chunk = templates.slice(i, i + FIRESTORE_BATCH_CHUNK);
+    const batch = fsMod.writeBatch(db);
+    for (const tpl of chunk) {
+      const { id, updatedAt: _omit, ...payload } = tpl;
+      batch.set(fsMod.doc(db, 'users', uid, 'templates', id), {
+        ...payload,
+        updatedAt: fsMod.serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
 }
 
 export async function batchUpsertCloudShifts(uid, shifts) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid || !shifts?.length) return;
-  const batch = fsMod.writeBatch(db);
-  for (const shift of shifts) {
-    const { id, ...payload } = shift;
-    batch.set(
-      fsMod.doc(db, 'users', uid, 'shifts', id),
-      {
+  for (let i = 0; i < shifts.length; i += FIRESTORE_BATCH_CHUNK) {
+    const chunk = shifts.slice(i, i + FIRESTORE_BATCH_CHUNK);
+    const batch = fsMod.writeBatch(db);
+    for (const shift of chunk) {
+      const { id, updatedAt: _omit, ...payload } = shift;
+      batch.set(fsMod.doc(db, 'users', uid, 'shifts', id), {
         ...payload,
         updatedAt: fsMod.serverTimestamp(),
-      },
-      { merge: true },
-    );
+      });
+    }
+    await batch.commit();
   }
-  await batch.commit();
 }
 
 export async function batchDeleteCloudShifts(uid, shiftIds) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid || !shiftIds?.length) return;
-  const batch = fsMod.writeBatch(db);
-  for (const id of shiftIds) {
-    batch.delete(fsMod.doc(db, 'users', uid, 'shifts', id));
+  for (let i = 0; i < shiftIds.length; i += FIRESTORE_BATCH_CHUNK) {
+    const chunk = shiftIds.slice(i, i + FIRESTORE_BATCH_CHUNK);
+    const batch = fsMod.writeBatch(db);
+    for (const id of chunk) {
+      batch.delete(fsMod.doc(db, 'users', uid, 'shifts', id));
+    }
+    await batch.commit();
   }
-  await batch.commit();
 }
 
 /**
@@ -355,11 +490,21 @@ export const localStore = {
       return { ...DEFAULT_SETTINGS };
     }
   },
+  hasSavedLocalData() {
+    try {
+      const rawShifts = localStorage.getItem(LOCAL_SHIFTS_KEY);
+      const parsed = rawShifts ? JSON.parse(rawShifts) : [];
+      return Array.isArray(parsed) && parsed.length > 0;
+    } catch {
+      return false;
+    }
+  },
   saveSettings(settings) {
     try {
       localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(settings));
+      return true;
     } catch {
-      // ignore quota errors
+      return false;
     }
   },
   loadShifts() {
@@ -375,8 +520,35 @@ export const localStore = {
   saveShifts(shifts) {
     try {
       localStorage.setItem(LOCAL_SHIFTS_KEY, JSON.stringify(shifts));
+      return true;
     } catch {
-      // ignore quota errors
+      return false;
+    }
+  },
+  loadTemplates() {
+    try {
+      const raw = localStorage.getItem(LOCAL_TEMPLATES_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  },
+  saveTemplates(templates) {
+    try {
+      localStorage.setItem(LOCAL_TEMPLATES_KEY, JSON.stringify(templates));
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  clearLocalShifts() {
+    try {
+      localStorage.removeItem(LOCAL_SHIFTS_KEY);
+      return true;
+    } catch {
+      return false;
     }
   },
 };

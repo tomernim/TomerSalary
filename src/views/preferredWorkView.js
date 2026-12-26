@@ -39,12 +39,13 @@ function getPreferredStatusTone(overallStatus) {
   return 'error';
 }
 
-export function renderPreferredWorkView(pw) {
+export function renderPreferredWorkView(pw, openAccordions = new Set()) {
   const s = pw.settings;
   const statusTone = getPreferredStatusTone(pw.overallStatus);
   const ringRadius = 56;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - pw.overallProgressPct / 100);
+  const roundedPct = Math.round(pw.overallProgressPct);
   const agriDaysMarkPct = ((pw.targetDaysAgriculture / pw.targetDays) * 100).toFixed(2);
   const agriMonthsMarkPct = ((pw.targetMonthsAgriculture / pw.targetMonths) * 100).toFixed(2);
 
@@ -77,6 +78,8 @@ export function renderPreferredWorkView(pw) {
     Number(s.preferredPriorMonths || 0) > 0 ||
     Boolean(s.preferredPriorStartDate) ||
     Number(s.preferredUnemploymentDays || 0) > 0;
+  const advancedOpen = openAccordions.has('pw-advanced') || (hasAdvancedValues && !openAccordions.has('!pw-advanced'));
+  const guideOpen = openAccordions.has('pw-guide');
 
   return `
     <!-- Compact Hero Ring & Dual Progress Card -->
@@ -84,7 +87,7 @@ export function renderPreferredWorkView(pw) {
       <div class="hero-shape-decor">${M3_SHAPES.softBurst}</div>
 
       <div class="pw-hero-grid">
-        <div class="pw-ring-wrap" role="img" aria-label="התקדמות כוללת למענק: ${pw.overallProgressPct} אחוזים">
+        <div class="pw-ring-wrap" role="img" aria-label="התקדמות כוללת למענק: ${roundedPct} אחוזים">
           <svg class="pw-ring-svg" viewBox="0 0 144 144">
             <circle class="pw-ring-bg" cx="72" cy="72" r="${ringRadius}"></circle>
             <circle
@@ -97,7 +100,7 @@ export function renderPreferredWorkView(pw) {
             ></circle>
           </svg>
           <div class="pw-ring-center tabular">
-            <span class="pw-ring-pct">${Math.round(pw.overallProgressPct)}%</span>
+            <span class="pw-ring-pct">${roundedPct}%</span>
             <span class="pw-ring-sub">השלמה כוללת</span>
           </div>
         </div>
@@ -112,7 +115,7 @@ export function renderPreferredWorkView(pw) {
                   : ''
               }
             </div>
-            <button class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift">
+            <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift">
               <span class="icon">${ICONS.add}</span>
               <span>הוסף משמרת</span>
             </button>
@@ -134,7 +137,7 @@ export function renderPreferredWorkView(pw) {
                 <span>1. ימים מוכרים (${pw.loggedActualFullDays}${pw.fiveToSixBonusDays > 0 ? `+${pw.fiveToSixBonusDays} המרת 5→6` : ''}${pw.priorDays > 0 ? `+${pw.priorDays} קודם` : ''})</span>
                 <span><strong>${pw.totalCreditedDays}</strong> / ${pw.targetDays} (${pw.daysProgressPct}%)</span>
               </div>
-              <div class="pw-bar-track">
+              <div class="pw-bar-track" role="progressbar" aria-valuenow="${Math.round(pw.daysProgressPct)}" aria-valuemin="0" aria-valuemax="100" aria-label="התקדמות ימים מוכרים">
                 <div class="pw-bar-fill" style="width:${pw.daysProgressPct}%"></div>
                 ${
                   pw.supportsAgriculturePartial
@@ -149,7 +152,7 @@ export function renderPreferredWorkView(pw) {
                 <span>2. חודשים מלאים (תנאי מצטבר)</span>
                 <span><strong>${pw.totalFullMonths.toFixed(1)}</strong> / ${pw.targetMonths} ח׳ (${pw.monthsProgressPct}%)</span>
               </div>
-              <div class="pw-bar-track">
+              <div class="pw-bar-track" role="progressbar" aria-valuenow="${Math.round(pw.monthsProgressPct)}" aria-valuemin="0" aria-valuemax="100" aria-label="התקדמות חודשים מלאים">
                 <div class="pw-bar-fill tone-secondary" style="width:${pw.monthsProgressPct}%"></div>
                 ${
                   pw.supportsAgriculturePartial
@@ -245,9 +248,13 @@ export function renderPreferredWorkView(pw) {
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="pw-miluim-days">ימי מילואים בשנתיים</label>
-            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="730" step="1" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
-            <span class="field-hint">כל יום מילואים מאריך את הדדליין ביום.</span>
+            <label class="field-label" for="pw-miluim-days">ימי מילואים ידניים נוספים</label>
+            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="1500" step="1" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
+            <span class="field-hint">${
+              pw.loggedMiluimDays > 0
+                ? `מתווספים אוטומטית +${pw.loggedMiluimDays} ימי מילואים מיומן המשמרות (סה״כ ${pw.miluimDays} ימי הארכה).`
+                : 'כל יום מילואים מאריך את הדדליין ביום (ניתן גם לתעד ימי מילואים ישירות ביומן).'
+            }</span>
           </div>
         </div>
 
@@ -272,17 +279,17 @@ export function renderPreferredWorkView(pw) {
             : ''
         }
 
-        <details class="m3-accordion" ${hasAdvancedValues ? 'open' : ''}>
+        <details class="m3-accordion" data-accordion-id="pw-advanced" ${advancedOpen ? 'open' : ''}>
           <summary>צבירה קודמת, קיזוז אבטלה והגדרות מתקדמות</summary>
           <div class="m3-accordion-body">
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="pw-prior-days">ימים מוכרים קודמים</label>
-                <input id="pw-prior-days" class="m3-input tabular" type="number" min="0" max="150" step="1" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
+                <input id="pw-prior-days" class="m3-input tabular" type="number" min="0" max="365" step="1" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-prior-months">חודשים מלאים קודמים</label>
-                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="6" step="any" inputmode="decimal" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
+                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="24" step="any" inputmode="decimal" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
               </div>
             </div>
 
@@ -293,7 +300,7 @@ export function renderPreferredWorkView(pw) {
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-unemp-days">ימי אבטלה ב-11 ח׳ לפני התחלה</label>
-                <input id="pw-unemp-days" class="m3-input tabular" type="number" min="0" max="138" step="1" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
+                <input id="pw-unemp-days" class="m3-input tabular" type="number" min="0" max="365" step="1" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
               </div>
             </div>
 
@@ -370,9 +377,19 @@ export function renderPreferredWorkView(pw) {
         <div class="card-header">
           <div>
             <h2>פירוט חודשי לאישור מעסיק (טופס בל/1520)</h2>
-            <div class="card-subtitle">${pw.loggedActualFullDays} ימים מלאים${pw.fiveToSixBonusDays > 0 ? ` + ${pw.fiveToSixBonusDays} בונוס 5→6` : ''}${pw.partialShortDaysCount > 0 ? ` · ${pw.partialShortDaysCount} ימים קצרים (<7ש׳)` : ''}</div>
+            <div class="card-subtitle">${pw.loggedActualFullDays} ימים מלאים${pw.fiveToSixBonusDays > 0 ? ` + ${pw.fiveToSixBonusDays} בונוס 5→6` : ''}${pw.partialShortDaysCount > 0 ? ` · ${pw.partialShortDaysCount} ימים מתחת ל-7ש׳` : ''}${pw.excludedLeaveShifts > 0 ? ` · ${pw.excludedLeaveShifts} ימי חופשה/מחלה/מילואים הוחרגו` : ''}</div>
           </div>
-          <span class="tag-pill primary tabular">${pw.loggedCreditedDays} ימים מהיומן</span>
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <span class="tag-pill primary tabular">${pw.loggedCreditedDays} ימים מהיומן</span>
+            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-1520-csv" title="ייצא טבלת בל/1520 לקובץ CSV">
+              <span class="icon">${ICONS.download}</span>
+              <span>CSV בל/1520</span>
+            </button>
+            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="print-report" title="הדפס סיכום בל/1520">
+              <span class="icon">${ICONS.print}</span>
+              <span>הדפס</span>
+            </button>
+          </div>
         </div>
 
         <div class="law-table-wrap">
@@ -383,7 +400,7 @@ export function renderPreferredWorkView(pw) {
                 <th>ימים מלאים</th>
                 <th>בונוס 5→6</th>
                 <th>סה"כ מוכרים</th>
-                <th>קצרים (&lt;7ש׳)</th>
+                <th>מתחת ל-7ש׳</th>
                 <th>שעות נטו</th>
                 <th>חלק מחודש</th>
               </tr>
@@ -420,7 +437,7 @@ export function renderPreferredWorkView(pw) {
     }
 
     <!-- Collapsible Full Legal Guide -->
-    <details class="m3-accordion m3-accordion-card">
+    <details class="m3-accordion m3-accordion-card" data-accordion-id="pw-guide" ${guideOpen ? 'open' : ''}>
       <summary>מדריך מלא למענק עבודה מועדפת (2026) — 6 ענפים, כללי אבטחה, חקלאות ומס הכנסה</summary>
       <div class="m3-accordion-body">
         <div class="law-grid">

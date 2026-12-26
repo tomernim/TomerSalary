@@ -1,0 +1,33 @@
+{
+  "name": "שכר+ | מחשבון שעות עבודה ושכר בישראל",
+  "short_name": "שכר+",
+  "description": "מעקב שעות עבודה, שכר ברוטו ונטו, ענף האבטחה, מענק עבודה מועדפת ובדיקת תלוש שכר לפי החוק בישראל.",
+  "lang": "he",
+  "dir": "rtl",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f3faf8",
+  "theme_color": "#006b5e",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

@@ -3,25 +3,33 @@ import assert from 'node:assert/strict';
 import {
   calculateMonthlyHavraa,
   calculatePayroll,
+  clampSettingsPatch,
   DEFAULT_SETTINGS,
+  getAnnualVacationDaysEntitlement,
   getMinimumWageForSettings,
   getSecurityHavraaDays,
   getSecurityMinimumWage,
   ISRAEL_LABOR_LAW_2026,
+  sanitizeCustomTemplates,
+  sanitizeShiftForStorage,
   SECURITY_CONTRACT_PRESET,
   SECURITY_SECTOR_LAW_2026,
   summarizePayrollSubset,
 } from '../src/lib/israeliLaborLaw.js';
 import {
   getIsraeliHolidayInfo,
+  getLocalTodayYMD,
   getStatutoryHolidaysForYear,
+  isValidYMDString,
 } from '../src/lib/israeliHolidays.js';
 import {
+  calculateAnnualTaxSummary,
   calculateIsraeliNetSalary,
   ISRAEL_TAX_2026,
 } from '../src/lib/israeliNetSalary.js';
 import {
   ISRAEL_CITIES,
+  getIsraelDstDeltaMinutes,
   getSolarZmanimForDate,
 } from '../src/lib/israeliZmanim.js';
 import {
@@ -30,6 +38,7 @@ import {
   DEFAULT_PREFERRED_WORK_SETTINGS,
   PREFERRED_WORK_2026,
 } from '../src/lib/preferredWorkGrant.js';
+import { createSampleShiftsForMonth } from '../src/lib/sampleData.js';
 
 const baseSettings = {
   ...DEFAULT_SETTINGS,
@@ -1619,6 +1628,406 @@ test('64. 5_days_9h mode (Ghanem ruling & 9h shift contract): 4x9h=0 OT, 5x9h=42
   );
   assert.equal(sh135.shifts[0].overSecurityDailyLimit, true);
 });
+
+test('65. Israel DST night shifts: fall-back adds +60m (10h actual), spring-forward subtracts -60m (8h actual)', () => {
+  // Israel fall-back 2026: night of Sat Oct 24 -> Sun Oct 25 (last Sunday of Oct)
+  assert.equal(getIsraelDstDeltaMinutes('2026-10-24', 22 * 60, 31 * 60), 60);
+  // Israel spring-forward 2026: night of Thu Mar 26 -> Fri Mar 27 (Friday before last Sunday of Mar)
+  assert.equal(getIsraelDstDeltaMinutes('2026-03-26', 22 * 60, 31 * 60), -60);
+  // Regular night has 0 delta
+  assert.equal(getIsraelDstDeltaMinutes('2026-06-15', 22 * 60, 31 * 60), 0);
+
+  const fallBack = calculatePayroll(
+    [{ id: 'dst-fb', date: '2026-10-24', startTime: '22:00', endTime: '07:00', dayType: 'weekday_only' }],
+    baseSettings,
+  ).shifts[0];
+  assert.equal(fallBack.dstDeltaMin, 60);
+  assert.equal(fallBack.netMinutes, 10 * 60);
+  assert.ok(fallBack.tags.some((t) => t.label.includes('שעון חורף')));
+
+  const springFwd = calculatePayroll(
+    [{ id: 'dst-sf', date: '2026-03-26', startTime: '22:00', endTime: '07:00', dayType: 'weekday_only' }],
+    baseSettings,
+  ).shifts[0];
+  assert.equal(springFwd.dstDeltaMin, -60);
+  assert.equal(springFwd.netMinutes, 8 * 60);
+  assert.ok(springFwd.tags.some((t) => t.label.includes('שעון קיץ')));
+});
+
+test('66. Same-day split shifts (>=8h gap) accumulate daily OT & overlapping shifts emit overlap warning', () => {
+  // Daytime split shift on same calendar day: 06:00-10:00 (4h) + 18:30-23:30 (5h, only 1.5h after 22:00 -> NOT night)
+  // Gap is 8.5h (>=8h), total on same day = 9h vs 8.6h threshold => 0.4h (24m) @125%!
+  const splitRes = calculatePayroll(
+    [
+      { id: 'sp1', date: '2026-12-13', startTime: '06:00', endTime: '10:00', dayType: 'regular' },
+      { id: 'sp2', date: '2026-12-13', startTime: '18:30', endTime: '23:30', dayType: 'regular' },
+    ],
+    baseSettings,
+  );
+  assert.equal(splitRes.shifts[0].buckets.regular100.minutes, 240);
+  assert.equal(splitRes.shifts[1].buckets.ot125.minutes, 24);
+
+  // Overlapping shifts on same day trigger overlapWarning
+  const overlapRes = calculatePayroll(
+    [
+      { id: 'ov1', date: '2026-12-14', startTime: '08:00', endTime: '16:00', dayType: 'regular' },
+      { id: 'ov2', date: '2026-12-14', startTime: '14:00', endTime: '20:00', dayType: 'regular' },
+    ],
+    baseSettings,
+  );
+  assert.equal(overlapRes.shifts[1].overlapWarning, true);
+  assert.ok(overlapRes.shifts[1].warnings.some((w) => w.includes('חפיפת')));
+});
+
+test('67. Day->Night <8h continuation uses min(prev, night) threshold & NaN break / malformed dates never crash', () => {
+  // Day 08:00-14:00 (6h, cap 8.6h) + Night 20:00-02:00 (6h, gap 6h < 8h, night cap 7h) => combined 12h with 7h cap!
+  const contRes = calculatePayroll(
+    [
+      { id: 'dn1', date: '2026-12-13', startTime: '08:00', endTime: '14:00', dayType: 'regular' },
+      { id: 'dn2', date: '2026-12-13', startTime: '20:00', endTime: '02:00', dayType: 'regular' },
+    ],
+    baseSettings,
+  );
+  // Shift 1 took 6h regular; Shift 2 gets only 1h regular (up to 7h night threshold!) + 2h @125% + 3h @150%
+  assert.equal(contRes.shifts[1].buckets.regular100.minutes, 60);
+  assert.equal(contRes.shifts[1].buckets.ot125.minutes, 120);
+  assert.equal(contRes.shifts[1].buckets.ot150.minutes, 180);
+
+  // NaN breakMinutes and malformed date should never produce NaN or throw
+  assert.equal(isValidYMDString('2026-02-30'), false);
+  assert.equal(isValidYMDString('not-a-date'), false);
+  assert.equal(isValidYMDString(getLocalTodayYMD()), true);
+  assert.equal(getIsraeliHolidayInfo('invalid-date'), null);
+
+  const nanBreak = calculatePayroll(
+    [{ id: 'nb', date: '2026-12-13', startTime: '08:00', endTime: '16:00', breakMinutes: NaN }],
+    baseSettings,
+  );
+  assert.equal(Number.isFinite(nanBreak.totals.workPay), true);
+  assert.equal(nanBreak.shifts[0].netMinutes, 8 * 60);
+});
+
+test('68. Erev Yom Kippur 6h cap takes precedence over 7h night shift in 5-day workweek', () => {
+  // 2026-09-20 is Erev Yom Kippur (9 Tishrei 5787)
+  const info = getIsraeliHolidayInfo('2026-09-20');
+  assert.equal(info?.id, 'erev_yom_kippur');
+
+  const res = calculatePayroll(
+    [{ id: 'eyk', date: '2026-09-20', startTime: '00:00', endTime: '08:00', dayType: 'regular' }],
+    baseSettings,
+  ).shifts[0];
+  assert.equal(res.isNightShift, true);
+  assert.equal(res.dailyThresholdMin, 6 * 60);
+  assert.equal(res.buckets.regular100.minutes, 6 * 60);
+  assert.equal(res.buckets.ot125.minutes, 2 * 60);
+});
+
+test('69. Yom HaAtzmaut uses statutory 20:00-20:00 window & 8th day of Hanukkah detected on 3 Tevet (29-day Kislev)', () => {
+  // 2026-04-21 is Erev Yom HaAtzmaut; 2026-04-22 is Yom HaAtzmaut
+  const eveInfo = getIsraeliHolidayInfo('2026-04-21');
+  assert.equal(eveInfo?.id, 'erev_yom_haatzmaut');
+
+  // Shift 18:00-22:00 on Erev Yom HaAtzmaut: 18:00-20:00 (2h @100%), 20:00-22:00 (2h @150% statutory!)
+  const yhaShift = calculatePayroll(
+    [{ id: 'yha', date: '2026-04-21', startTime: '18:00', endTime: '22:00', dayType: 'regular' }],
+    { ...baseSettings, shabbatTimeMode: 'manual', shabbatStart: '19:00', shabbatEnd: '20:00' },
+  ).shifts[0];
+  assert.equal(yhaShift.buckets.regular100.minutes, 120);
+  assert.equal(yhaShift.buckets.rest150.minutes, 120);
+
+  // 2029-12-09 is 3 Tevet 5790 (Kislev 5790 has 29 days, so 8th day of Hanukkah falls on 3 Tevet!)
+  const hanukkah8 = getIsraeliHolidayInfo('2029-12-09');
+  assert.equal(hanukkah8?.id, 'hanukkah');
+  assert.equal(hanukkah8?.kind, 'non_statutory');
+});
+
+test('70. Security severance split on Shabbat rest150: 8.33% on base 100% + 6% on 50% rest supplement', () => {
+  const secCfg = {
+    ...DEFAULT_SETTINGS,
+    employmentSector: 'security',
+    hourlyRate: 100,
+    travelDaily: 0,
+    securityIncludeHavraa: false,
+    enableKerenHishtalmut: false,
+    enablePension: true,
+    pensionEmployeePct: 7,
+    pensionEmployerPct: 7.5,
+    severancePct: 8.33,
+  };
+  // Single 8h Saturday shift -> 8h @150% = 1,200 ₪ (base 100% = 800 ₪, supplement 50% = 400 ₪)
+  const res = calculatePayroll(
+    [{ id: 'sat1', date: '2026-12-19', startTime: '08:00', endTime: '16:00', dayType: 'regular' }],
+    secCfg,
+  );
+  assert.equal(res.totals.workPay, 1200);
+  // Expected severance: 800 * 8.33% (66.64) + 400 * 6% (24.00) = 90.64 ₪ (NOT 1200 * 6% = 72 ₪!)
+  assert.equal(res.netEstimate.employerSeverance, 90.64);
+});
+
+test('71. Paid leave (vacation, holiday_pay, miluim): zero travel pay, excluded from PW workdays, miluim auto-extends PW deadline', () => {
+  const cfg = {
+    ...DEFAULT_SETTINGS,
+    hourlyRate: 100,
+    travelDaily: 22.6,
+    useCompanyShuttle: false,
+    securityIncludeHavraa: false,
+    preferredDischargeDate: '2025-10-01',
+    preferredMiluimDays: 5,
+    preferredIndustry: 'hotels',
+  };
+  const shifts = [
+    { id: 'w1', date: '2026-06-01', startTime: '07:00', endTime: '16:00', entryType: 'work' },
+    { id: 'v1', date: '2026-06-02', entryType: 'vacation', paidHours: 9, note: 'חופשה' },
+    { id: 'h1', date: '2026-06-03', entryType: 'holiday_pay', paidHours: 9 },
+    { id: 'm1', date: '2026-06-04', entryType: 'miluim' },
+    { id: 'm2', date: '2026-06-05', entryType: 'miluim' },
+  ];
+
+  const pay = calculatePayroll(shifts, cfg);
+  // Only 1 actual work day gets travel pay (22.60 ₪), NOT vacation/holiday/miluim
+  assert.equal(pay.totals.travelDaysWorked, 1);
+  assert.equal(pay.totals.travelPay, 22.6);
+  // Work 9h (900) + Vacation 9h (900) + Holiday Pay 9h (900) + Miluim (0) = 2,700 ₪
+  assert.equal(pay.totals.workPay, 2700);
+  assert.equal(pay.totals.leaveSummary.vacationDays, 1);
+  assert.equal(pay.totals.leaveSummary.holidayPayDays, 1);
+  assert.equal(pay.totals.leaveSummary.miluimDays, 2);
+
+  // Preferred Work: only 1 worked day counted, 4 leave shifts excluded, 2 logged miluim days added to 5 manual = 7 total extension!
+  const pw = calculatePreferredWorkProgress({ shifts, settings: cfg, todayYmd: '2026-06-10' });
+  assert.equal(pw.loggedActualFullDays, 1);
+  assert.equal(pw.excludedLeaveShifts, 4);
+  assert.equal(pw.loggedMiluimDays, 2);
+  assert.equal(pw.miluimDays, 7);
+  assert.equal(pw.completionDeadline, '2027-10-08'); // 2027-10-01 + 7 days
+});
+
+test('72. Statutory Israeli consecutive sick leave progression: Day 1 = 0%, Day 2 = 50%, Day 3 = 50%, Day 4 = 100%, gap resets', () => {
+  const cfg = { ...baseSettings, hourlyRate: 100 };
+  const shifts = [
+    { id: 'sk1', date: '2026-05-10', entryType: 'sick', paidHours: 8 },
+    { id: 'sk2', date: '2026-05-11', entryType: 'sick', paidHours: 8 },
+    { id: 'sk3', date: '2026-05-12', entryType: 'sick', paidHours: 8 },
+    { id: 'sk4', date: '2026-05-13', entryType: 'sick', paidHours: 8 },
+    // Gap of 5 days -> new sick illness resets to Day 1 (0%)
+    { id: 'sk5', date: '2026-05-19', entryType: 'sick', paidHours: 8 },
+  ];
+  const res = calculatePayroll(shifts, cfg);
+  assert.equal(res.shifts[0].totalPay, 0);
+  assert.equal(res.shifts[1].totalPay, 400);
+  assert.equal(res.shifts[2].totalPay, 400);
+  assert.equal(res.shifts[3].totalPay, 800);
+  assert.equal(res.shifts[4].totalPay, 0);
+  assert.equal(res.totals.workPay, 1600);
+  assert.equal(res.totals.leaveSummary.sickDays, 5);
+});
+
+test('73. Preferred Work fixes: Week-1 non-panic projection, 30d Friday-start month cap=24, missing dischargeDate, security+caregiving', () => {
+  // Week-1 single shift should NOT project 2029 panic
+  const pwWeek1 = calculatePreferredWorkProgress({
+    shifts: [{ id: 'w1', date: '2026-06-01', startTime: '07:00', endTime: '16:00' }],
+    settings: { ...baseSettings, preferredDischargeDate: '2026-01-01', preferredIndustry: 'hotels' },
+    todayYmd: '2026-06-02',
+  });
+  assert.equal(pwWeek1.onTrackForDeadline, true);
+  assert.ok(pwWeek1.projectedCompletionDate && pwWeek1.projectedCompletionDate < '2027-02-01');
+
+  // September 2028 starts on Friday (30 days, only 20 Sun-Thu weekdays -> 4 full 5-day weeks = 24 credited days = 1.00 full month!)
+  const sep2028Shifts = [];
+  for (let d = 1; d <= 30; d++) {
+    const dow = new Date(Date.UTC(2028, 8, d)).getUTCDay();
+    if (dow >= 0 && dow <= 4) {
+      sep2028Shifts.push({
+        id: `s28-${d}`,
+        date: `2028-09-${String(d).padStart(2, '0')}`,
+        startTime: '07:00',
+        endTime: '16:00',
+      });
+    }
+  }
+  const pwSep28 = calculatePreferredWorkProgress({
+    shifts: sep2028Shifts,
+    settings: { ...baseSettings, preferredDischargeDate: '2028-01-01', preferredIndustry: 'hotels' },
+    todayYmd: '2028-10-01',
+  });
+  assert.equal(pwSep28.monthlyBreakdown[0].monthFraction, 1);
+
+  // Missing dischargeDate must NOT grant isEligibleFull even with 150 prior days + 6 prior months
+  const pwNoDischarge = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      preferredDischargeDate: '',
+      preferredIndustry: 'hotels',
+      preferredPriorDays: 150,
+      preferredPriorMonths: 6,
+    },
+    todayYmd: '2026-06-01',
+  });
+  assert.equal(pwNoDischarge.isEligibleFull, false);
+
+  // Caregiving in security sector is NOT eligible (security only recognized in 6 specific sites)
+  const pwSecCare = calculatePreferredWorkProgress({
+    shifts: [],
+    settings: {
+      ...baseSettings,
+      employmentSector: 'security',
+      preferredDischargeDate: '2026-01-01',
+      preferredIndustry: 'caregiving',
+    },
+    todayYmd: '2026-06-01',
+  });
+  assert.equal(pwSecCare.industryEligible, false);
+});
+
+test('74. Annual Form 106 tax summary estimates tax refund on partial-year / variable income', () => {
+  const cfg = { ...baseSettings, creditPoints: 2.25, enablePension: false, enableKerenHishtalmut: false };
+  // 4 high-earning months (20,000 ₪ each) + 8 empty months => high monthly tax withheld, low annual tax due => refund!
+  const months = Array.from({ length: 12 }, (_, idx) => {
+    const gross = idx < 4 ? 20000 : 0;
+    const netEstimate = calculateIsraeliNetSalary({ grossTotal: gross, settings: cfg });
+    return { totals: { grandTotalPay: gross, shiftCount: gross > 0 ? 15 : 0 }, netEstimate };
+  });
+  const annual = calculateAnnualTaxSummary(months, cfg);
+  assert.equal(annual.grossTotal, 80000);
+  assert.equal(annual.activeMonths, 4);
+  assert.ok(annual.incomeTaxMonthlySum > 5000);
+  assert.ok(annual.estimatedTaxRefund > 4000, `Expected substantial refund, got ${annual.estimatedTaxRefund}`);
+});
+
+test('75. clampSettingsPatch, sanitizeCustomTemplates & sanitizeShiftForStorage strictly enforce Firestore bounds', () => {
+  const clamped = clampSettingsPatch({
+    hourlyRate: -50,
+    creditPoints: 999,
+    salaryPayDay: 0,
+    employmentSector: 'hacked',
+    preferredDischargeDate: 'bad-date',
+    breakPaid: 1,
+    unknownKey: 'drop-me',
+  });
+  assert.equal(clamped.hourlyRate, 0);
+  assert.equal(clamped.creditPoints, 50);
+  assert.equal(clamped.salaryPayDay, 1);
+  assert.equal('employmentSector' in clamped, false);
+  assert.equal(clamped.preferredDischargeDate, '');
+  assert.equal(clamped.breakPaid, true);
+  assert.equal('unknownKey' in clamped, false);
+
+  // Max 12 templates
+  const manyTpls = Array.from({ length: 15 }, (_, i) => ({ name: `T${i}`, startTime: '07:00', endTime: '16:00' }));
+  assert.equal(sanitizeCustomTemplates(manyTpls).length, 12);
+
+  // Shift storage sanitizer produces valid leave shift & clamps break/note
+  const cleanShift = sanitizeShiftForStorage(
+    { date: '2026-07-01', entryType: 'vacation', paidHours: 99, note: 'x'.repeat(1500) },
+    DEFAULT_SETTINGS,
+  );
+  assert.equal(cleanShift.entryType, 'vacation');
+  assert.equal(cleanShift.paidHours, 24);
+  assert.equal(cleanShift.note.length, 1000);
+  assert.equal(cleanShift.preferredWorkEligible, false);
+});
+
+test('76. Sector-aware sampleData generates realistic zero-warning Security shifts & collision-free General shifts', () => {
+  const secSamples = createSampleShiftsForMonth(2026, 12, DEFAULT_SETTINGS);
+  const secPay = calculatePayroll(secSamples, DEFAULT_SETTINGS);
+  const secWarnings = secPay.shifts.flatMap((s) => s.warnings || []);
+  assert.equal(secWarnings.length, 0, `Unexpected security sample warnings: ${secWarnings.join('; ')}`);
+
+  const genCfg = { ...baseSettings, employmentSector: 'general', workweekType: '5_days', defaultBreakMinutes: 30, breakPaid: false };
+  const genSamples = createSampleShiftsForMonth(2026, 12, genCfg);
+  const genPay = calculatePayroll(genSamples, genCfg);
+  const overlapOrRest = genPay.shifts.filter((s) => s.overlapWarning || s.continuedFromPrevious);
+  assert.equal(overlapOrRest.length, 0);
+});
+
+test('77. Annual vacation entitlement matches Security Extension Order (12/13/18/19/23) vs General law', () => {
+  assert.equal(getAnnualVacationDaysEntitlement(1, 'security'), 12);
+  assert.equal(getAnnualVacationDaysEntitlement(5, 'security'), 13);
+  assert.equal(getAnnualVacationDaysEntitlement(6, 'security'), 18);
+  assert.equal(getAnnualVacationDaysEntitlement(8, 'security'), 19);
+  assert.equal(getAnnualVacationDaysEntitlement(9, 'security'), 23);
+
+  assert.equal(getAnnualVacationDaysEntitlement(1, 'general', '5_days'), 12);
+  assert.equal(getAnnualVacationDaysEntitlement(1, 'general', '6_days'), 14);
+});
+
+test('78. globalOvertimePay requires worked hours & warns when combined with hourly OT in same month', () => {
+  const cfg = { ...DEFAULT_SETTINGS, hourlyRate: 100, globalOvertimePay: 1000, travelDaily: 0, securityIncludeHavraa: false };
+  // Month with only a Miluim entry (0 worked minutes) -> globalOvertimePay stays 0
+  const miluimOnly = calculatePayroll([{ id: 'm1', date: '2026-12-10', entryType: 'miluim' }], cfg);
+  assert.equal(miluimOnly.totals.globalOvertimePay, 0);
+
+  // Month with a 12h shift (hourly OT > 0) + globalOvertimePay -> emits double-count informational insight
+  const bothOt = calculatePayroll(
+    [{ id: 'ot1', date: '2026-12-13', startTime: '07:00', endTime: '19:00', entryType: 'work' }],
+    cfg,
+  );
+  assert.equal(bothOt.totals.globalOvertimePay, 1000);
+  assert.ok(bothOt.insights.some((ins) => ins.title.includes('שעות נוספות גלובלי')));
+});
+
+test('79. calculateIsraeliNetSalary guards empty-string and NaN pension/KH rates without dropping to 0%', () => {
+  const net = calculateIsraeliNetSalary({
+    grossTotal: 10000,
+    regularBasePay: 10000,
+    settings: {
+      ...baseSettings,
+      enablePension: true,
+      pensionEmployeePct: '',
+      pensionEmployerPct: NaN,
+      enableKerenHishtalmut: true,
+      khEmployeePct: '',
+      khEmployerPct: undefined,
+    },
+  });
+  assert.equal(net.pensionEmployee, 600);
+  assert.equal(net.employerPension, 650);
+  assert.equal(net.khEmployee, 250);
+  assert.equal(net.employerKH, 750);
+  assert.equal(Number.isFinite(net.netSalary), true);
+});
+
+test('80. firestore.rules schema parity: every DEFAULT_SETTINGS, customTemplate & shift storage key is permitted', async () => {
+  const { readFileSync } = await import('node:fs');
+  const rulesText = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
+
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    assert.ok(
+      rulesText.includes(`'${key}'`),
+      `DEFAULT_SETTINGS key "${key}" is missing from firestore.rules!`,
+    );
+  }
+
+  const sampleLeave = sanitizeShiftForStorage(
+    { date: '2026-07-01', entryType: 'vacation', paidHours: 9, note: 'test' },
+    DEFAULT_SETTINGS,
+  );
+  for (const key of Object.keys(sampleLeave)) {
+    if (key === 'id') continue; // document ID is stripped before Firestore write
+    assert.ok(
+      rulesText.includes(`'${key}'`),
+      `Shift storage key "${key}" is missing from firestore.rules!`,
+    );
+  }
+
+  assert.ok(
+    rulesText.includes('/users/{userId}/templates/{templateId}'),
+    'Dedicated /users/{userId}/templates/{templateId} subcollection match block is missing from firestore.rules!',
+  );
+
+  const sampleTpl = sanitizeCustomTemplates([
+    { name: 'בוקר', startTime: '07:00', endTime: '16:00' },
+  ])[0];
+  for (const key of Object.keys(sampleTpl)) {
+    if (key === 'id') continue; // document ID is stripped before Firestore write
+    assert.ok(
+      rulesText.includes(`'${key}'`),
+      `Custom template key "${key}" is missing from firestore.rules!`,
+    );
+  }
+});
+
 
 
 

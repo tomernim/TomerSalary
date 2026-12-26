@@ -70,13 +70,22 @@ export const DEFAULT_TAX_SETTINGS = {
 };
 
 function round2(n) {
-  return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
+
+function toFiniteNonNeg(val, fallback) {
+  if (val === '' || val === null || val === undefined) return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0, n) : fallback;
 }
 
 /**
  * Calculate gross progressive monthly income tax before tax credits (2026–2027 brackets).
  */
-export function calculateGrossIncomeTax(taxableMonthly) {
+export function calculateGrossIncomeTax(taxableMonthly, monthsMultiplier = 1) {
+  const mult = Math.max(1, Number(monthsMultiplier || 1));
   const income = Math.max(0, Number(taxableMonthly || 0));
   let remaining = income;
   let prevCap = 0;
@@ -86,7 +95,8 @@ export function calculateGrossIncomeTax(taxableMonthly) {
 
   for (const bracket of ISRAEL_TAX_2026.TAX_BRACKETS_MONTHLY) {
     if (remaining <= 0) break;
-    const width = bracket.upTo === Infinity ? remaining : Math.max(0, bracket.upTo - prevCap);
+    const scaledCap = bracket.upTo === Infinity ? Infinity : bracket.upTo * mult;
+    const width = scaledCap === Infinity ? remaining : Math.max(0, scaledCap - prevCap);
     const slice = Math.min(remaining, width);
     if (slice > 0) {
       const sliceTax = slice * bracket.rate;
@@ -94,14 +104,14 @@ export function calculateGrossIncomeTax(taxableMonthly) {
       marginalRate = bracket.rate;
       breakdown.push({
         from: prevCap,
-        to: bracket.upTo === Infinity ? income : Math.min(income, bracket.upTo),
+        to: scaledCap === Infinity ? income : Math.min(income, scaledCap),
         rate: bracket.rate,
         amount: round2(slice),
         tax: round2(sliceTax),
       });
       remaining -= slice;
     }
-    prevCap = bracket.upTo;
+    prevCap = scaledCap;
   }
 
   return {
@@ -147,11 +157,12 @@ export function calculateIsraeliNetSalary({
         enableKerenHishtalmut: false,
       };
   const s = { ...sectorDefaults, ...settings };
-  const gross = Math.max(0, Number(grossTotal || 0));
-  const safeWorkPay = Math.max(0, Number(workPay || 0));
-  const safeRegularBasePay = Math.max(0, Number(regularBasePay || 0));
-  const safeTravelPay = Math.max(0, Number(travelPay || 0));
-  const safeHavraaPay = Math.max(0, Number(havraaPay || 0));
+  const gross = toFiniteNonNeg(grossTotal, 0);
+  const safeWorkPay = toFiniteNonNeg(workPay, 0);
+  const safeRegularBasePay = toFiniteNonNeg(regularBasePay, 0);
+  const safeTravelPay = toFiniteNonNeg(travelPay, 0);
+  const safeHavraaPay = toFiniteNonNeg(havraaPay, 0);
+  const safeCreditPoints = toFiniteNonNeg(s.creditPoints, sectorDefaults.creditPoints);
 
   if (gross <= 0) {
     return {
@@ -163,7 +174,7 @@ export function calculateIsraeliNetSalary({
       effectiveDeductionPct: 0,
       incomeTax: 0,
       grossIncomeTax: 0,
-      creditPointsValue: round2(Math.max(0, Number(s.creditPoints || 0)) * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY),
+      creditPointsValue: round2(safeCreditPoints * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY),
       pensionTaxCredit45a: 0,
       marginalTaxRate: 0.10,
       taxBracketsUsed: [],
@@ -195,11 +206,11 @@ export function calculateIsraeliNetSalary({
   if (isSecurity) {
     // Security Sector Extension Order 2014 Section 9 (aligned with civil service from 01.07.2015):
     // - Base + Havraa: 7% emp / 7.5% er / 8.33% severance
-    // - Overtime + Shabbat/Holiday: 7% emp / 7.5% er / 6% severance (13.5% employer total)
+    // - Overtime + Shabbat/Holiday supplements: 7% emp / 7.5% er / 6% severance (13.5% employer total)
     // - Travel allowance: 5% emp / 5% er
-    const empRate = Math.max(0, Number(s.pensionEmployeePct ?? ISRAEL_TAX_2026.SECURITY_PENSION_EMPLOYEE_PCT)) / 100;
-    const erRate = Math.max(0, Number(s.pensionEmployerPct ?? ISRAEL_TAX_2026.SECURITY_PENSION_EMPLOYER_PCT)) / 100;
-    const sevBaseRate = Math.max(0, Number(s.severancePct ?? ISRAEL_TAX_2026.SECURITY_SEVERANCE_BASE_PCT)) / 100;
+    const empRate = toFiniteNonNeg(s.pensionEmployeePct, ISRAEL_TAX_2026.SECURITY_PENSION_EMPLOYEE_PCT) / 100;
+    const erRate = toFiniteNonNeg(s.pensionEmployerPct, ISRAEL_TAX_2026.SECURITY_PENSION_EMPLOYER_PCT) / 100;
+    const sevBaseRate = toFiniteNonNeg(s.severancePct, ISRAEL_TAX_2026.SECURITY_SEVERANCE_BASE_PCT) / 100;
     const sevOtRate = ISRAEL_TAX_2026.SECURITY_SEVERANCE_OT_PCT / 100;
     const travelEmpRate = ISRAEL_TAX_2026.SECURITY_PENSION_TRAVEL_EMPLOYEE_PCT / 100;
     const travelErRate = ISRAEL_TAX_2026.SECURITY_PENSION_TRAVEL_EMPLOYER_PCT / 100;
@@ -216,14 +227,14 @@ export function calculateIsraeliNetSalary({
       employerPensionTravel = round2(safeTravelPay * travelErRate);
       employerPension = round2(workPensionEr + safeTravelPay * travelErRate);
 
-      // Severance split: 8.33% on weekday base + havraa, 6% on overtime & weekly rest/holiday pay
+      // Severance split: 8.33% on base + havraa, 6% on overtime & weekly rest/holiday supplements
       const baseSevSubject =
         weekdayRegularPay !== null && weekdayRegularPay !== undefined
-          ? Math.max(0, Number(weekdayRegularPay)) + safeHavraaPay
+          ? toFiniteNonNeg(weekdayRegularPay, 0) + safeHavraaPay
           : safeRegularBasePay + safeHavraaPay;
       const otRestSevSubject =
         otAndRestPay !== null && otAndRestPay !== undefined
-          ? Math.max(0, Number(otAndRestPay))
+          ? toFiniteNonNeg(otAndRestPay, 0)
           : Math.max(0, safeWorkPay - safeRegularBasePay);
 
       employerSeverance = round2(baseSevSubject * sevBaseRate + otRestSevSubject * sevOtRate);
@@ -235,13 +246,13 @@ export function calculateIsraeliNetSalary({
         ? safeWorkPay + safeHavraaPay
         : safeRegularBasePay + safeHavraaPay;
 
-    const pensionEmpRate = s.enablePension ? Math.max(0, Number(s.pensionEmployeePct || 0)) / 100 : 0;
+    const pensionEmpRate = s.enablePension ? toFiniteNonNeg(s.pensionEmployeePct, 6.0) / 100 : 0;
     pensionEmployee = round2(pensionBase * pensionEmpRate);
     employerPension = s.enablePension
-      ? round2(pensionBase * (Math.max(0, Number(s.pensionEmployerPct ?? 6.5)) / 100))
+      ? round2(pensionBase * (toFiniteNonNeg(s.pensionEmployerPct, 6.5) / 100))
       : 0;
     employerSeverance = s.enablePension
-      ? round2(pensionBase * (Math.max(0, Number(s.severancePct ?? 6.0)) / 100))
+      ? round2(pensionBase * (toFiniteNonNeg(s.severancePct, 6.0) / 100))
       : 0;
   }
 
@@ -262,7 +273,7 @@ export function calculateIsraeliNetSalary({
       if (totalRegularMinutes === null || totalRegularMinutes === undefined) {
         minWageWorkBase = Math.min(safeRegularBasePay, ISRAEL_TAX_2026.GENERAL_MIN_WAGE_MONTHLY);
       } else {
-        const regHours = Math.max(0, Number(totalRegularMinutes || 0)) / 60;
+        const regHours = toFiniteNonNeg(totalRegularMinutes, 0) / 60;
         if (regHours >= ISRAEL_TAX_2026.FULL_TIME_MONTHLY_HOURS) {
           minWageWorkBase = ISRAEL_TAX_2026.GENERAL_MIN_WAGE_MONTHLY;
         } else {
@@ -283,8 +294,8 @@ export function calculateIsraeliNetSalary({
       ? Math.min(rawKhBase, ISRAEL_TAX_2026.KH_EXEMPT_CAP)
       : rawKhBase
     : 0;
-  const khEmpRate = Math.max(0, Number(s.khEmployeePct ?? 2.5)) / 100;
-  const khErRate = Math.max(0, Number(s.khEmployerPct ?? 7.5)) / 100;
+  const khEmpRate = toFiniteNonNeg(s.khEmployeePct, 2.5) / 100;
+  const khErRate = toFiniteNonNeg(s.khEmployerPct, 7.5) / 100;
   const khEmployee = s.enableKerenHishtalmut ? round2(khBase * khEmpRate) : 0;
   const employerKH = s.enableKerenHishtalmut ? round2(khBase * khErRate) : 0;
 
@@ -300,7 +311,7 @@ export function calculateIsraeliNetSalary({
 
   // 3. Income Tax (2026–2027 brackets - credit points - section 45a pension credit)
   const { grossTax, marginalRate, breakdown } = calculateGrossIncomeTax(taxableGross);
-  const creditPointsValue = round2(Math.max(0, Number(s.creditPoints || 0)) * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY);
+  const creditPointsValue = round2(safeCreditPoints * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY);
   const incomeTax = round2(Math.max(0, grossTax - creditPointsValue - pensionTaxCredit45a));
 
   // 4. National Insurance (Bituach Leumi) & Health Tax (2026 thresholds)
@@ -351,6 +362,132 @@ export function calculateIsraeliNetSalary({
     employerSeverance,
     employerKH,
     totalEmployerBenefits,
+  };
+}
+
+/**
+ * Compute Form 106 (טופס 106) Annual Summary & Cumulative Annual Income Tax Refund Estimate.
+ * Compares the sum of standalone monthly income tax deductions against Israel's true
+ * 12-month cumulative annual tax calculation (revealing refunds when earnings fluctuate
+ * or when an employee works fewer than 12 months in a tax year).
+ *
+ * @param {Array<{ month: number, totals: Object, netEstimate: Object }>} monthlySummaries
+ * @param {Object} settings
+ */
+export function calculateAnnualTaxSummary(monthlySummaries = [], settings = {}) {
+  const safeCreditPoints = toFiniteNonNeg(settings.creditPoints, DEFAULT_TAX_SETTINGS.creditPoints);
+  const acc = {
+    activeMonths: 0,
+    grossTotal: 0,
+    taxableGross: 0,
+    workPay: 0,
+    travelPay: 0,
+    havraaPay: 0,
+    globalOvertimePay: 0,
+    incomeTaxMonthlySum: 0,
+    nationalInsurance: 0,
+    healthTax: 0,
+    pensionEmployee: 0,
+    pensionBaseSum: 0,
+    khEmployee: 0,
+    khTaxableBenefit: 0,
+    netSalary: 0,
+    employerPension: 0,
+    employerSeverance: 0,
+    employerKH: 0,
+    totalEmployerBenefits: 0,
+    totalNetMinutes: 0,
+    totalOtMinutes: 0,
+    shiftCount: 0,
+    vacationDays: 0,
+    sickDays: 0,
+    holidayPayDays: 0,
+    miluimDays: 0,
+  };
+
+  for (const m of monthlySummaries) {
+    const t = m?.totals;
+    const n = m?.netEstimate;
+    if (!t || !n) continue;
+    const hasActivity = t.shiftCount > 0 || n.grossTotal > 0;
+    if (hasActivity) acc.activeMonths += 1;
+    acc.grossTotal += Number(n.grossTotal || 0);
+    acc.taxableGross += Number(n.taxableGross || 0);
+    acc.workPay += Number(t.workPay || 0);
+    acc.travelPay += Number(t.travelPay || 0);
+    acc.havraaPay += Number(t.havraaPay || 0);
+    acc.globalOvertimePay += Number(t.globalOvertimePay || 0);
+    acc.incomeTaxMonthlySum += Number(n.incomeTax || 0);
+    acc.nationalInsurance += Number(n.nationalInsurance || 0);
+    acc.healthTax += Number(n.healthTax || 0);
+    acc.pensionEmployee += Number(n.pensionEmployee || 0);
+    acc.pensionBaseSum += Number(n.pensionBase || 0);
+    acc.khEmployee += Number(n.khEmployee || 0);
+    acc.khTaxableBenefit += Number(n.khTaxableBenefit || 0);
+    acc.netSalary += Number(n.netSalary || 0);
+    acc.employerPension += Number(n.employerPension || 0);
+    acc.employerSeverance += Number(n.employerSeverance || 0);
+    acc.employerKH += Number(n.employerKH || 0);
+    acc.totalEmployerBenefits += Number(n.totalEmployerBenefits || 0);
+    acc.totalNetMinutes += Number(t.totalNetMinutes || 0);
+    acc.totalOtMinutes += Number(t.totalOtMinutes || 0);
+    acc.shiftCount += Number(t.shiftCount || 0);
+    if (t.leaveSummary) {
+      acc.vacationDays += Number(t.leaveSummary.vacationDays || 0);
+      acc.sickDays += Number(t.leaveSummary.sickDays || 0);
+      acc.holidayPayDays += Number(t.leaveSummary.holidayPayDays || 0);
+      acc.miluimDays += Number(t.leaveSummary.miluimDays || 0);
+    }
+  }
+
+  // Annual cumulative Israeli income tax (12x monthly brackets & 12x credit points)
+  const annualGrossTaxInfo = calculateGrossIncomeTax(acc.taxableGross, 12);
+  const annualCreditPointsValue = round2(safeCreditPoints * ISRAEL_TAX_2026.CREDIT_POINT_ANNUAL);
+  const annualPensionCap =
+    Math.min(acc.pensionBaseSum, ISRAEL_TAX_2026.PENSION_QUALIFYING_CAP * 12) *
+    ISRAEL_TAX_2026.PENSION_CREDIT_MAX_PCT;
+  const annualPensionCredit45a = settings.enablePension !== false
+    ? round2(Math.min(acc.pensionEmployee, annualPensionCap) * ISRAEL_TAX_2026.PENSION_CREDIT_RATE)
+    : 0;
+  const annualIncomeTaxDue = round2(
+    Math.max(0, annualGrossTaxInfo.grossTax - annualCreditPointsValue - annualPensionCredit45a),
+  );
+  const estimatedTaxRefund = round2(Math.max(0, acc.incomeTaxMonthlySum - annualIncomeTaxDue));
+
+  return {
+    activeMonths: acc.activeMonths,
+    grossTotal: round2(acc.grossTotal),
+    taxableGross: round2(acc.taxableGross),
+    workPay: round2(acc.workPay),
+    travelPay: round2(acc.travelPay),
+    havraaPay: round2(acc.havraaPay),
+    globalOvertimePay: round2(acc.globalOvertimePay),
+    incomeTaxMonthlySum: round2(acc.incomeTaxMonthlySum),
+    annualIncomeTaxDue,
+    annualCreditPointsValue,
+    annualPensionCredit45a,
+    annualMarginalTaxRate: annualGrossTaxInfo.marginalRate,
+    estimatedTaxRefund,
+    nationalInsurance: round2(acc.nationalInsurance),
+    healthTax: round2(acc.healthTax),
+    btlTotal: round2(acc.nationalInsurance + acc.healthTax),
+    pensionEmployee: round2(acc.pensionEmployee),
+    khEmployee: round2(acc.khEmployee),
+    khTaxableBenefit: round2(acc.khTaxableBenefit),
+    netSalary: round2(acc.netSalary),
+    employerPension: round2(acc.employerPension),
+    employerSeverance: round2(acc.employerSeverance),
+    employerKH: round2(acc.employerKH),
+    totalEmployerBenefits: round2(acc.totalEmployerBenefits),
+    totalNetMinutes: acc.totalNetMinutes,
+    totalNetHours: round2(acc.totalNetMinutes / 60),
+    totalOtMinutes: acc.totalOtMinutes,
+    totalOtHours: round2(acc.totalOtMinutes / 60),
+    shiftCount: acc.shiftCount,
+    vacationDays: acc.vacationDays,
+    sickDays: acc.sickDays,
+    holidayPayDays: acc.holidayPayDays,
+    miluimDays: acc.miluimDays,
   };
 }
 

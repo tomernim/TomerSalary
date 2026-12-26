@@ -19,7 +19,7 @@
  *   agricultural farms, packing houses); clerical/office work is disqualified in ALL industries.
  */
 
-import { getIsraeliHolidayInfo } from './israeliHolidays.js';
+import { getIsraeliHolidayInfo, getLocalTodayYMD } from './israeliHolidays.js';
 
 export const PREFERRED_WORK_2026 = {
   FULL_GRANT_ILS: 11461,                       // Effective 01.01.2026 (Bituach Leumi)
@@ -237,17 +237,32 @@ function resolveShiftNetMinutes(shift, settings) {
   const grossMinutes = Math.max(0, endMin - startMin);
 
   const isBreakPaid = shift.breakPaid !== undefined ? Boolean(shift.breakPaid) : Boolean(settings.breakPaid);
-  let rawBreakMin =
+  const parsedBreak =
     shift.breakMinutes !== undefined && shift.breakMinutes !== null && shift.breakMinutes !== ''
-      ? Math.max(0, Math.round(Number(shift.breakMinutes)))
-      : Math.max(0, Math.round(Number(settings.defaultBreakMinutes || 0)));
+      ? Number(shift.breakMinutes)
+      : Number(settings.defaultBreakMinutes || 0);
+  let rawBreakMin = Number.isFinite(parsedBreak) ? Math.max(0, Math.round(parsedBreak)) : 0;
 
   if (rawBreakMin === 0 && settings.autoBreakOver6h && grossMinutes > 360) {
-    rawBreakMin = Math.max(0, Math.round(Number(settings.autoBreakMinutes || 30)));
+    const autoB = Number(settings.autoBreakMinutes || 30);
+    rawBreakMin = Number.isFinite(autoB) ? Math.max(0, Math.round(autoB)) : 30;
   }
 
   const unpaidBreakMin = isBreakPaid ? 0 : Math.min(rawBreakMin, grossMinutes);
   return Math.max(0, grossMinutes - unpaidBreakMin);
+}
+
+/**
+ * Count Sunday–Thursday workdays in a given calendar month (for 5-day full-month cap calculation).
+ */
+function countSunThuWeekdaysInMonth(year, month) {
+  const days = getDaysInMonth(year, month);
+  let count = 0;
+  for (let d = 1; d <= days; d++) {
+    const dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
+    if (dow >= 0 && dow <= 4) count++;
+  }
+  return count;
 }
 
 /**
@@ -257,7 +272,7 @@ function resolveShiftNetMinutes(shift, settings) {
  * @param {Object} params
  * @param {Array} params.shifts - All user shifts (raw or calculatedShifts from calculatePayroll)
  * @param {Object} [params.settings={}] - App & preferred work settings
- * @param {string} [params.todayYmd] - Reference date YYYY-MM-DD (defaults to today)
+ * @param {string} [params.todayYmd] - Reference date YYYY-MM-DD (defaults to Israel local today)
  */
 export function calculatePreferredWorkProgress({
   shifts = [],
@@ -265,7 +280,7 @@ export function calculatePreferredWorkProgress({
   todayYmd = null,
 }) {
   const s = { ...DEFAULT_PREFERRED_WORK_SETTINGS, ...userSettings };
-  const refToday = isValidYMD(todayYmd) ? todayYmd : new Date().toISOString().slice(0, 10);
+  const refToday = isValidYMD(todayYmd) ? todayYmd : getLocalTodayYMD();
 
   const serviceInfo =
     PREFERRED_SERVICE_TYPES.find((t) => t.id === s.preferredServiceType) || PREFERRED_SERVICE_TYPES[0];
@@ -274,11 +289,23 @@ export function calculatePreferredWorkProgress({
 
   const isClerical = Boolean(s.preferredIsClerical);
   const serviceEligible = serviceInfo.eligible;
-  const industryEligible = industryInfo.eligible && !isClerical;
-  const supportsAgriculturePartial = industryInfo.supportsAgriculturePartial && !isClerical;
+  const securityIndustryMismatch = s.employmentSector === 'security' && !industryInfo.securityAllowed;
+  const industryEligible = industryInfo.eligible && !isClerical && !securityIndustryMismatch;
+  const supportsAgriculturePartial = industryInfo.supportsAgriculturePartial && !isClerical && !securityIndustryMismatch;
 
   const dischargeDate = isValidYMD(s.preferredDischargeDate) ? s.preferredDischargeDate : null;
-  const miluimDays = Math.max(0, Math.round(Number(s.preferredMiluimDays || 0)));
+  const manualMiluimDays = Math.max(0, Math.round(Number(s.preferredMiluimDays || 0)));
+
+  // Auto-count unique logged Miluim days (entryType === 'miluim') occurring on/after discharge date
+  const loggedMiluimDateSet = new Set();
+  for (const sh of shifts) {
+    if (!sh || sh.entryType !== 'miluim' || !isValidYMD(sh.date)) continue;
+    if (dischargeDate && sh.date < dischargeDate) continue;
+    loggedMiluimDateSet.add(sh.date);
+  }
+  const loggedMiluimDays = loggedMiluimDateSet.size;
+  const miluimDays = manualMiluimDays + loggedMiluimDays;
+
   const unemploymentDays = Math.min(
     PREFERRED_WORK_2026.UNEMPLOYMENT_BENCHMARK_DAYS,
     Math.max(0, Math.round(Number(s.preferredUnemploymentDays || 0))),
@@ -307,14 +334,22 @@ export function calculatePreferredWorkProgress({
   const estimatedAgricultureGrant = Math.round(PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS * unempFactor);
   const unemploymentDeductionILS = PREFERRED_WORK_2026.FULL_GRANT_ILS - estimatedFullGrant;
 
-  // Aggregate logged shifts by unique calendar date
+  // Aggregate logged WORK shifts by unique calendar date (leave/sick/vacation/miluim do NOT count toward 150 workdays)
   const dateMap = new Map();
   let excludedOptOutShifts = 0;
   let excludedBeforeDischargeShifts = 0;
   let excludedAfterDeadlineShifts = 0;
+  let excludedLeaveShifts = 0;
 
   for (const sh of shifts) {
-    if (!sh || !isValidYMD(sh.date) || !sh.startTime || !sh.endTime) continue;
+    if (!sh || !isValidYMD(sh.date)) continue;
+
+    if (sh.entryType && sh.entryType !== 'work') {
+      excludedLeaveShifts++;
+      continue;
+    }
+
+    if (!sh.startTime || !sh.endTime) continue;
 
     if (sh.preferredWorkEligible === false) {
       excludedOptOutShifts++;
@@ -434,8 +469,9 @@ export function calculatePreferredWorkProgress({
     .map((m) => {
       const creditedDays = m.actualFullDays + m.bonus5To6Days;
       const daysInCalendarMonth = getDaysInMonth(m.year, m.month);
-      // Full month threshold: 24 credited days in Feb (4 full 5-day weeks = 20+4), 25 in 30/31-day months
-      const fullMonthDaysCap = daysInCalendarMonth <= 29 ? 24 : 25;
+      const sunThuCount = apply5To6 ? countSunThuWeekdaysInMonth(m.year, m.month) : 25;
+      // Full month threshold: 24 credited days in Feb OR 30-day months starting on Friday (only 20 Sun-Thu weekdays -> max 20+4=24), else 25
+      const fullMonthDaysCap = daysInCalendarMonth <= 29 || (apply5To6 && sunThuCount <= 20) ? 24 : 25;
       const monthFraction = Math.min(1, creditedDays / fullMonthDaysCap);
       const totalDaysWithShifts = m.actualFullDays + m.partialShortDays;
       const avgHoursPerDay =
@@ -506,15 +542,19 @@ export function calculatePreferredWorkProgress({
   let projectedCompletionDate = null;
   let onTrackForDeadline = null;
 
-  if (loggedCreditedDays > 0 && monthlyBreakdown.length > 0) {
-    // Use active weeks span when >= 2 weeks, otherwise assume full-time pace (~25 credited days/mo)
+  if (remainingDaysFull === 0 && remainingMonthsFull === 0) {
+    projectedCompletionDate = lastLoggedDate || refToday;
+    if (completionDeadline) {
+      onTrackForDeadline = projectedCompletionDate <= completionDeadline;
+    }
+  } else if (loggedCreditedDays > 0 && monthlyBreakdown.length > 0) {
+    // Use actual weekly pace only once >= 2 active weeks exist; during Week 1 assume full-time (~5.75 credited/wk ≈ 25/mo)
     const activeWeekCount = weekGroups.size;
-    const avgCreditedPerWeek = activeWeekCount > 0 ? loggedCreditedDays / activeWeekCount : 5;
+    const avgCreditedPerWeek =
+      activeWeekCount >= 2 ? loggedCreditedDays / activeWeekCount : Math.max(loggedCreditedDays, 5.75);
     avgCreditedDaysPerMonth = round1(Math.min(30, avgCreditedPerWeek * 4.33));
 
-    if (remainingDaysFull === 0 && remainingMonthsFull === 0) {
-      projectedCompletionDate = lastLoggedDate || refToday;
-    } else if (avgCreditedPerWeek > 0) {
+    if (avgCreditedPerWeek > 0) {
       const calendarDaysForRemainingDays = Math.ceil((remainingDaysFull / avgCreditedPerWeek) * 7);
       const calendarDaysForRemainingMonths = Math.ceil(remainingMonthsFull * 30.44);
       const projectedDaysNeeded = Math.max(calendarDaysForRemainingDays, calendarDaysForRemainingMonths);
@@ -527,12 +567,13 @@ export function calculatePreferredWorkProgress({
     }
   }
 
-  // Overall eligibility verdicts
+  // Overall eligibility verdicts (require dischargeDate so statutory 12m/24m/42m windows are verified)
   const quantitativeFullMet = remainingDaysFull === 0 && remainingMonthsFull === 0;
   const quantitativeAgriMet =
     supportsAgriculturePartial && remainingDaysAgriculture === 0 && remainingMonthsAgriculture === 0;
 
   const isEligibleFull =
+    Boolean(dischargeDate) &&
     serviceEligible &&
     industryEligible &&
     quantitativeFullMet &&
@@ -541,6 +582,7 @@ export function calculatePreferredWorkProgress({
     estimatedFullGrant > 0;
 
   const isEligibleAgriculturePartial =
+    Boolean(dischargeDate) &&
     serviceEligible &&
     quantitativeAgriMet &&
     !isClaimWindowExpired &&
@@ -567,12 +609,18 @@ export function calculatePreferredWorkProgress({
       id: 'industry_role',
       title: '2. ענף ותפקיד מוכרים כעבודה נדרשת',
       status: industryEligible ? 'pass' : 'fail',
-      summary: isClerical ? 'עבודה פקידותית (לא מוכר)' : industryInfo.shortName,
+      summary: isClerical
+        ? 'עבודה פקידותית (לא מוכר)'
+        : securityIndustryMismatch
+          ? 'אבטחה בענף זה אינה מוכרת'
+          : industryInfo.shortName,
       detail: isClerical
         ? 'עבודה פקידותית/משרדית (קבלה, מזכירות, הנה"ח, מרכזייה) אינה מוכרת כעבודה מועדפת באף ענף.'
-        : industryEligible
-          ? `${industryInfo.examples} (${industryInfo.exclusions})`
-          : industryInfo.exclusions,
+        : securityIndustryMismatch
+          ? 'עבודת אבטחה ושמירה אינה מוכרת בענף זה — אבטחה מוכרת רק באתרי בנייה, מפעלים, תחנות דלק, בתי מלון, חקלאות ובתי אריזה.'
+          : industryEligible
+            ? `${industryInfo.examples} (${industryInfo.exclusions})`
+            : industryInfo.exclusions,
     },
     {
       id: 'workdays_quota',
@@ -622,7 +670,7 @@ export function calculatePreferredWorkProgress({
           ? `המועד האחרון להגשת התביעה (42 חודשים מהשחרור) היה ${claimDeadline}.`
           : unemploymentRuleStatus === 'required_unconfirmed'
             ? `התחלת לעבוד אחרי ${year1Deadline} (מעל שנה מהשחרור) — נדרשת זכאות לדמי אבטלה ביום תחילת העבודה (12 ח׳ עבודה מתוך 18, כולל עד 6 ח׳ שירות חובה + מילואים) וצירוף תלושי 18 חודשים.`
-            : `חלון השלמה עד ${completionDeadline}${miluimDays > 0 ? ` (כולל הארכת ${miluimDays} ימי מילואים)` : ''} · הגשת תביעה עד ${claimDeadline}.`,
+            : `חלון השלמה עד ${completionDeadline}${miluimDays > 0 ? ` (כולל הארכת ${miluimDays} ימי מילואים${loggedMiluimDays > 0 ? `, מתוכם ${loggedMiluimDays} מהיומן` : ''})` : ''} · הגשת תביעה עד ${claimDeadline}.`,
     },
   ];
 
@@ -631,7 +679,11 @@ export function calculatePreferredWorkProgress({
   let statusLabel = 'בתהליך צבירה';
   if (!serviceEligible || !industryEligible) {
     overallStatus = 'ineligible';
-    statusLabel = !serviceEligible ? 'לא עומד בתנאי שירות' : isClerical ? 'תפקיד פקידותי לא מוכר' : 'ענף / אתר לא מוכר';
+    statusLabel = !serviceEligible
+      ? 'לא עומד בתנאי שירות'
+      : isClerical
+        ? 'תפקיד פקידותי לא מוכר'
+        : 'ענף / אתר לא מוכר';
   } else if (isClaimWindowExpired) {
     overallStatus = 'expired';
     statusLabel = 'חלף מועד הגשת התביעה (42 ח׳)';
@@ -654,12 +706,12 @@ export function calculatePreferredWorkProgress({
 
   // Warnings / smart tips specific to user's data
   const alerts = [];
-  if (s.employmentSector === 'security' && industryInfo.id === 'security_non_eligible') {
+  if (s.employmentSector === 'security' && securityIndustryMismatch) {
     alerts.push({
       severity: 'warning',
-      title: 'אתר האבטחה שנבחר אינו מזכה במענק עבודה מועדפת',
+      title: 'אתר האבטחה / הענף שנבחר אינו מזכה במענק עבודה מועדפת',
       detail:
-        'לפי ביטוח לאומי, אבטחה ושמירה מוכרות רק באתרי בנייה, מפעלי תעשייה, תחנות דלק, בתי מלון, אתרי גידול חקלאיים ובתי אריזה — ולא בקניונים, בתי ספר, בתי חולים, בנקים, משרדים או יישובים חקלאיים.',
+        'לפי ביטוח לאומי, אבטחה ושמירה מוכרות רק באתרי בנייה, מפעלי תעשייה, תחנות דלק, בתי מלון, אתרי גידול חקלאיים ובתי אריזה — ולא בקניונים, בתי ספר, בתי חולים, בנקים, משרדים, טיפול באנשים עם מוגבלות או יישובים חקלאיים.',
     });
   }
   if (s.employmentSector === 'security' && industryEligible && industryInfo.securityAllowed) {
@@ -761,9 +813,12 @@ export function calculatePreferredWorkProgress({
     excludedOptOutShifts,
     excludedBeforeDischargeShifts,
     excludedAfterDeadlineShifts,
+    excludedLeaveShifts,
     apply5To6,
     // Time windows & pace
     dischargeDate,
+    manualMiluimDays,
+    loggedMiluimDays,
     miluimDays,
     firstWorkDate,
     lastLoggedDate,
