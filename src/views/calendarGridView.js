@@ -4,7 +4,7 @@
  * and weekly shift totals with direct click-to-add and click-to-edit actions.
  */
 import {
-  ENTRY_TYPES,
+  ENTRY_TYPE_MAP,
   HEBREW_DAYS_SHORT,
   HEBREW_MONTHS,
   formatCurrencyILS,
@@ -52,7 +52,7 @@ function formatChipLabel(shift) {
     const endShort = String(shift.endTime || '').slice(0, 5);
     return `<bdi class="ltr-inline">${escapeHtml(startShort)}–${escapeHtml(endShort)}</bdi>`;
   }
-  const meta = ENTRY_TYPES[et];
+  const meta = ENTRY_TYPE_MAP[et];
   if (et === 'sick' && Number.isFinite(shift.sickPayRate)) {
     return `${escapeHtml(meta?.shortLabel || 'מחלה')} ${Math.round(shift.sickPayRate * 100)}%`;
   }
@@ -69,7 +69,7 @@ function formatChipCompactLabel(shift) {
   if (et === 'sick') return `מח׳${Number.isFinite(shift.sickPayRate) ? Math.round(shift.sickPayRate * 100) + '%' : ''}`;
   if (et === 'holiday_pay') return 'חג';
   if (et === 'miluim') return 'מיל׳';
-  return escapeHtml(ENTRY_TYPES[et]?.shortLabel || et);
+  return escapeHtml(ENTRY_TYPE_MAP[et]?.shortLabel || et);
 }
 
 function formatCompactShekel(amount) {
