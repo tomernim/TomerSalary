@@ -49,6 +49,8 @@ export const ENTRY_TYPES = [
   { id: 'miluim', label: 'יום מילואים (מאריך מועדפת)', shortLabel: 'מילואים', tone: 'primary' },
 ];
 
+export const ENTRY_TYPE_MAP = Object.fromEntries(ENTRY_TYPES.map((e) => [e.id, e]));
+
 export const ENTRY_TYPE_IDS = ENTRY_TYPES.map((e) => e.id);
 
 export const ISRAEL_LABOR_LAW_2026 = {
@@ -1444,8 +1446,10 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
       }
 
       const leavePay = round2((shift.netMinutes / 60) * shiftBaseHourly * payMultiplier);
-      buckets.regular100.minutes = shift.netMinutes;
-      buckets.regular100.pay = leavePay;
+      if (payMultiplier > 0) {
+        buckets.regular100.minutes = shift.netMinutes;
+        buckets.regular100.pay = leavePay;
+      }
 
       calculatedShifts.push({
         ...shift,
