@@ -5,6 +5,7 @@
  */
 import {
   ENTRY_TYPES,
+  ENTRY_TYPE_MAP,
   HEBREW_DAYS_SHORT,
   HEBREW_MONTHS,
   formatCurrencyILS,
@@ -235,7 +236,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
           <div class="insight-banner info" style="margin-bottom:12px">
             <span class="icon">${ICONS.info}</span>
             <div>
-              <strong>${escapeHtml(ENTRY_TYPES[entryType]?.label || entryType)}</strong>
+              <strong>${escapeHtml(ENTRY_TYPE_MAP[entryType]?.label || entryType)}</strong>
               <span>${
                 entryType === 'sick'
                   ? 'דמי מחלה לפי חוק: יום 1 (0%), ימים 2–3 (50%), יום 4 ואילך ברצף (100%). ימים עוקבים מחושבים אוטומטית!'
