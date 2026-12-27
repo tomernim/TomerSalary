@@ -2,6 +2,7 @@ import './styles/m3-expressive.css';
 import {
   DEFAULT_SETTINGS,
   ENTRY_TYPES,
+  ENTRY_TYPE_MAP,
   GENERAL_SECTOR_PRESET,
   HEBREW_DAYS_FULL,
   HEBREW_DAYS_SHORT,
@@ -456,7 +457,7 @@ function filterShiftList(calculatedShifts) {
         s.note || '',
         s.startTime || '',
         s.endTime || '',
-        ENTRY_TYPES[s.entryType || 'work']?.label || '',
+        ENTRY_TYPE_MAP[s.entryType || 'work']?.label || '',
         ...(s.detectedHolidayNames || []),
         ...(s.tags || []).map((t) => t.label),
       ]
@@ -1302,7 +1303,7 @@ function exportMonthCSV() {
     rows.push([
       s.date,
       HEBREW_DAYS_FULL[s.dateInfo.dayOfWeek],
-      ENTRY_TYPES[et]?.shortLabel || 'עבודה',
+      ENTRY_TYPE_MAP[et]?.shortLabel || 'עבודה',
       et === 'work' ? s.startTime : '—',
       et === 'work' ? s.endTime : '—',
       s.unpaidBreakMin,
@@ -2145,7 +2146,7 @@ function renderPrintOnlyPayslip(payroll) {
             .sort((a, c) => a.startAbs - c.startAbs)
             .map((sh) => {
               const et = sh.entryType || 'work';
-              const span = et === 'work' ? `${sh.startTime}–${sh.endTime}` : ENTRY_TYPES[et]?.shortLabel || et;
+              const span = et === 'work' ? `${sh.startTime}–${sh.endTime}` : ENTRY_TYPE_MAP[et]?.shortLabel || et;
               return `<tr><td>${escapeHtml(sh.date)}</td><td>${HEBREW_DAYS_SHORT[sh.dateInfo.dayOfWeek]}</td><td>${escapeHtml(span)}</td><td>${formatMinutesToHM(sh.netMinutes)}</td><td>${escapeHtml(sh.note || '')}</td><td>${formatCurrencyILS(sh.totalPay)}</td></tr>`;
             })
             .join('')}
@@ -2395,7 +2396,7 @@ function renderShiftCard(shift) {
   ];
 
   const titleLine = isLeave
-    ? `<span class="shift-time-range">${escapeHtml(ENTRY_TYPES[et]?.label || et)}</span>
+    ? `<span class="shift-time-range">${escapeHtml(ENTRY_TYPE_MAP[et]?.label || et)}</span>
        ${
          et === 'miluim'
            ? `<span class="shift-net-pill">תגמול ביטוח לאומי (+1 יום מועדפת)</span>`
@@ -3287,7 +3288,7 @@ function renderShiftModal(shift, rerenderClass) {
           <div class="insight-banner info" style="margin-bottom:12px">
             <span class="icon">${ICONS.info}</span>
             <div>
-              <strong>${escapeHtml(ENTRY_TYPES[entryType]?.label || entryType)}</strong>
+              <strong>${escapeHtml(ENTRY_TYPE_MAP[entryType]?.label || entryType)}</strong>
               <span>${
                 entryType === 'sick'
                   ? 'דמי מחלה לפי חוק: יום 1 (0%), ימים 2–3 (50%), יום 4 ואילך ברצף (100%). ימים עוקבים מזוהים אוטומטית.'
@@ -4046,8 +4047,8 @@ document.addEventListener('click', async (e) => {
       const found = state.shifts.find((s) => s.id === target.dataset.id);
       if (found) {
         // Default duplicate date to +1 day for effortless next-day entry
-        const { dayNum } = parseDateYMD(found.date);
-        const nextDateObj = new Date(Date.UTC(1970, 0, 1 + dayNum + 1));
+        const { dayNumber } = parseDateYMD(found.date);
+        const nextDateObj = new Date(Date.UTC(1970, 0, 1 + dayNumber + 1));
         const nextYmd = `${nextDateObj.getUTCFullYear()}-${String(nextDateObj.getUTCMonth() + 1).padStart(2, '0')}-${String(nextDateObj.getUTCDate()).padStart(2, '0')}`;
         openShiftModal({ ...found, id: null, date: nextYmd });
       }
