@@ -3784,6 +3784,23 @@ function updateShiftPreviewLive() {
   }
 }
 
+function updatePayslipAuditLive() {
+  const panel = document.getElementById('panel-annual-content');
+  if (panel && lazyViews.annual?.patchDom) {
+    const patched = lazyViews.annual.patchDom(panel, {
+      shifts: state.shifts,
+      settings: state.settings,
+      annualYear: state.annualYear,
+      annualSubTab: state.annualSubTab,
+      auditYear: state.auditYear,
+      auditMonth: state.auditMonth,
+      auditInputs: state.payslipAudit,
+    });
+    if (patched) return;
+  }
+  render();
+}
+
 /* ==========================================================================
    Global Event Delegation (Clicks, Inputs, Accordions, Keyboard A11y, Online)
    ========================================================================== */
@@ -4521,24 +4538,19 @@ document.addEventListener('input', (e) => {
     return;
   }
 
-  // Payslip Audit Diff live inputs (update without losing focus)
+  // Payslip Audit Diff live inputs (patch computed slots in place so <input type="number"> keeps native focus & caret)
   if (el.dataset?.auditInput) {
     const key = el.dataset.auditInput;
     const mk = el.dataset.monthKey;
-    const cursorPos = el.selectionStart;
     if (!state.payslipAudit[mk]) state.payslipAudit[mk] = {};
-    state.payslipAudit[mk][key] = el.value;
-    savePayslipAuditStore(state.payslipAudit);
-    render();
-    const nextInp = document.querySelector(`[data-audit-input="${key}"][data-month-key="${mk}"]`);
-    if (nextInp instanceof HTMLInputElement) {
-      nextInp.focus();
-      try {
-        if (typeof cursorPos === 'number') nextInp.setSelectionRange(cursorPos, cursorPos);
-      } catch {
-        // number inputs don't support setSelectionRange in all browsers
-      }
+    if (el.value === '') {
+      delete state.payslipAudit[mk][key];
+      if (Object.keys(state.payslipAudit[mk]).length === 0) delete state.payslipAudit[mk];
+    } else {
+      state.payslipAudit[mk][key] = el.value;
     }
+    savePayslipAuditStore(state.payslipAudit);
+    updatePayslipAuditLive();
     return;
   }
 
