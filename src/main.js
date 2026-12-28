@@ -69,6 +69,11 @@ const CLOCK_STORAGE_KEY = 'sachar_live_clock_start_v1';
 const AUDIT_STORAGE_KEY = 'sachar_payslip_audit_v1';
 const THEME_CACHE_KEY = 'sachar_theme_cache_v1';
 const SHIFT_LIST_PAGE_SIZE = 15;
+const HERO_SPIN_PERIOD_SEC = 40;
+const HERO_SPIN_EPOCH_MS = Date.now();
+const HERO_SOFT_BURST_PATH =
+  'M100,6 C110.3,6 111.3,26.4 119.2,28.5 C127,30.6 138,13.4 147,18.6 C156,23.8 146.6,41.9 152.3,47.7 C158.1,53.4 176.2,44 181.4,53 C186.6,62 169.4,73 171.5,80.8 C173.6,88.7 194,89.7 194,100 C194,110.3 173.6,111.3 171.5,119.2 C169.4,127 186.6,138 181.4,147 C176.2,156 158.1,146.6 152.3,152.3 C146.6,158.1 156,176.2 147,181.4 C138,186.6 127,169.4 119.2,171.5 C111.3,173.6 110.3,194 100,194 C89.7,194 88.7,173.6 80.8,171.5 C73,169.4 62,186.6 53,181.4 C44,176.2 53.4,158.1 47.7,152.3 C41.9,146.6 23.8,156 18.6,147 C13.4,138 30.6,127 28.5,119.2 C26.4,111.3 6,110.3 6,100 C6,89.7 26.4,88.7 28.5,80.8 C30.6,73 13.4,62 18.6,53 C23.8,44 41.9,53.4 47.7,47.7 C53.4,41.9 44,23.8 53,18.6 C62,13.4 73,30.6 80.8,28.5 C88.7,26.4 89.7,6 100,6Z';
+const PROPORTION_BAR_SELECTOR = '.pw-bar-fill, .week-bar-reg, .week-bar-ot';
 
 const PALETTES = [
   { id: 'mediterranean', name: 'ים-תיכון', colors: ['#006B5E', '#8CF5E1', '#B34B24'], themeLight: '#006B5E', themeDark: '#0D1514' },
@@ -1842,6 +1847,94 @@ function renderPreferredMiniStrip(pw) {
   `;
 }
 
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function renderHeroShapeDecor() {
+  const delayAttr = prefersReducedMotion()
+    ? ''
+    : ` style="animation-delay:-${(((Date.now() - HERO_SPIN_EPOCH_MS) / 1000) % HERO_SPIN_PERIOD_SEC).toFixed(2)}s"`;
+  return `
+      <div class="hero-shape-decor" aria-hidden="true"${delayAttr}>
+        <svg viewBox="0 0 200 200" fill="currentColor" focusable="false" aria-hidden="true">
+          <path d="${HERO_SOFT_BURST_PATH}" />
+        </svg>
+      </div>`;
+}
+
+function collectProportionBars(container) {
+  const map = new Map();
+  if (!container) return map;
+  const counts = {};
+  for (const el of container.querySelectorAll(PROPORTION_BAR_SELECTOR)) {
+    const weeklyChart = el.closest('.weekly-chart');
+    if (weeklyChart) {
+      const weekRows = [...weeklyChart.querySelectorAll('.week-row')];
+      const rowIdx = weekRows.indexOf(el.closest('.week-row'));
+      const kind = el.classList.contains('week-bar-ot') ? 'ot' : 'reg';
+      map.set(`week-${rowIdx}-${kind}`, el);
+      continue;
+    }
+    let scope = 'bar';
+    if (el.closest('#pw-dashboard-card')) scope = 'pw-mini';
+    else if (el.closest('#pw-hero-card')) scope = 'pw-hero';
+    else if (el.closest('[aria-label="זכויות שנתיות וחופשה"]')) scope = 'annual-vac';
+    const n = counts[scope] || 0;
+    counts[scope] = n + 1;
+    map.set(`${scope}-${n}`, el);
+  }
+  return map;
+}
+
+function snapshotProportionBarWidths(container) {
+  const snapshot = new Map();
+  for (const [key, el] of collectProportionBars(container)) {
+    const inlineWidth = el.style?.width || '';
+    const track = el.parentElement;
+    const trackRect = track?.getBoundingClientRect?.();
+    const elRect = el.getBoundingClientRect?.();
+    const renderedPct =
+      trackRect && elRect && trackRect.width > 0
+        ? `${Number(Math.max(0, Math.min(100, (elRect.width / trackRect.width) * 100)).toFixed(2))}%`
+        : inlineWidth || '0%';
+    snapshot.set(key, { inlineWidth, renderedPct });
+  }
+  return snapshot;
+}
+
+function animateProportionBars(container, prevSnapshot) {
+  if (!container || prefersReducedMotion()) return;
+  const nextBars = collectProportionBars(container);
+  const toAnimate = [];
+
+  for (const [key, el] of nextBars) {
+    const targetWidth = el.style?.width || '';
+    if (!targetWidth) continue;
+    const prev = prevSnapshot.get(key);
+    if (prev && prev.inlineWidth === targetWidth) continue;
+    const startWidth = prev ? prev.renderedPct : '0%';
+    if (Math.abs(parseFloat(startWidth) - parseFloat(targetWidth)) < 0.05) continue;
+    toAnimate.push({ el, startWidth, targetWidth });
+  }
+
+  if (toAnimate.length === 0) return;
+
+  for (const item of toAnimate) {
+    item.el.style.transition = 'none';
+    item.el.style.width = item.startWidth;
+  }
+  void container.offsetWidth;
+  for (const item of toAnimate) {
+    item.el.style.transition = '';
+    item.el.style.width = item.targetWidth;
+  }
+}
+
 function renderDashboardSkeleton() {
   return `
     <section class="summary-strip summary-skeleton" aria-label="טוען נתוני שכר" aria-busy="true">
@@ -1909,7 +2002,7 @@ function renderDashboardView() {
 
   return `
     <!-- Compact One-Line Monthly Summary Bar -->
-    <section class="summary-strip" aria-label="סיכום שכר חודשי">
+    <section class="summary-strip" aria-label="סיכום שכר חודשי">${renderHeroShapeDecor()}
       <div class="summary-period">
         <div class="month-nav" role="group" aria-label="בחירת חודש">
           <button type="button" class="icon-btn" data-action="prev-month" title="חודש קודם" aria-label="חודש קודם">
@@ -3659,6 +3752,7 @@ function render() {
   const existingModalSheet = root.querySelector('.modal-sheet');
   const wasModalOpen = Boolean(existingModalSheet);
   const prevModalScrollTop = existingModalSheet ? existingModalSheet.scrollTop : 0;
+  const prevBarWidths = snapshotProportionBarWidths(root);
 
   let viewHtml;
   try {
@@ -3726,6 +3820,7 @@ function render() {
   `;
 
   state.lastRenderedTab = state.tab;
+  animateProportionBars(root, prevBarWidths);
 
   const newModalSheet = root.querySelector('.modal-sheet');
   if (newModalSheet) {
