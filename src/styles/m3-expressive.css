@@ -2262,11 +2262,19 @@ button:disabled {
 }
 
 .pw-hero-card {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
   background: var(--md-hero-bg);
   color: var(--md-on-primary-container);
   border-radius: var(--md-shape-xl);
   padding: 24px 26px;
   margin-bottom: 18px;
+}
+
+.pw-hero-card > :not(.hero-shape-decor) {
+  position: relative;
+  z-index: 1;
 }
 
 .pw-status-text {
@@ -2476,7 +2484,8 @@ button:disabled {
   }
 
   .pw-ring-wrap {
-    justify-self: start;
+    justify-self: center;
+    margin-inline: auto;
   }
 
   .pw-hero-stats {
