@@ -185,10 +185,10 @@ service cloud.firestore {
     // Domain Validators (Called in BOTH create and update)
     // ===============================================================
 
-    function isValidSettingsDoc(data) {
+    function isValidSettingsDoc(data, affected) {
       let k = data.keys();
       return k.hasAll(['updatedAt']) &&
-        k.hasOnly([
+        affected.hasOnly([
           'updatedAt',
           'employmentSector',
           'securityRole',
@@ -251,50 +251,47 @@ service cloud.firestore {
         // Required server timestamp
         data.updatedAt is timestamp &&
         data.updatedAt == request.time &&
-        // Optional booleans (data.get returns valid default only when key is absent; explicit null fails `is bool`)
-        data.get('securityWeekend36h', true) is bool &&
-        data.get('securityIncludeHavraa', true) is bool &&
-        data.get('useCompanyShuttle', false) is bool &&
-        data.get('isManualLabor', false) is bool &&
-        data.get('autoDetectHolidays', true) is bool &&
-        data.get('breakPaid', true) is bool &&
-        data.get('autoBreakOver6h', false) is bool &&
-        data.get('enforce8hRestRule', true) is bool &&
-        data.get('enablePension', true) is bool &&
-        data.get('enableKerenHishtalmut', true) is bool &&
-        data.get('khCapToExempt', false) is bool &&
-        data.get('preferredWorkEnabled', true) is bool &&
-        data.get('preferredIsClerical', false) is bool &&
-        data.get('preferredCount5As6', true) is bool &&
-        data.get('preferredYear2UnemploymentEligible', false) is bool &&
-        // Optional numeric fields with strict finite range bounds
-        isNonNeg(data.get('securitySeniorityYears', 1), 100) &&
-        inRange(data.get('salaryPayDay', 9), 1, 31) &&
-        isNonNeg(data.get('minWeeklyShifts', 5), 7) &&
-        isNonNeg(data.get('globalOvertimePay', 0), 1000000) &&
-        isNonNeg(data.get('hourlyRate', 45), 100000) &&
-        isNonNeg(data.get('monthlySalary', 8190), 10000000) &&
-        inRange(data.get('monthlyHoursDivisor', 182), 1, 744) &&
-        isNonNeg(data.get('shortenedDay', 4), 6) &&
-        inRange(data.get('holidayEveHours', 7), 1, 12) &&
-        isNonNeg(data.get('defaultBreakMinutes', 0), 1440) &&
-        isNonNeg(data.get('autoBreakMinutes', 30), 1440) &&
-        isNonNeg(data.get('travelDaily', 22.6), 10000) &&
-        isNonNeg(data.get('travelMonthlyCap', 0), 100000) &&
-        isNonNeg(data.get('nightBonusPercent', 0), 200) &&
-        isNonNeg(data.get('creditPoints', 2.25), 50) &&
-        isPct(data.get('pensionEmployeePct', 7)) &&
-        isPct(data.get('pensionEmployerPct', 7.5)) &&
-        isPct(data.get('severancePct', 8.33)) &&
-        isPct(data.get('khEmployeePct', 2.5)) &&
-        isPct(data.get('khEmployerPct', 7.5)) &&
-        isNonNeg(data.get('preferredMiluimDays', 0), 1500) &&
-        isNonNeg(data.get('preferredUnemploymentDays', 0), 365) &&
-        isNonNeg(data.get('preferredPriorDays', 0), 365) &&
-        isNonNeg(data.get('preferredPriorMonths', 0), 24) &&
-        // Optional enum string fields (membership in string-only list enforces string type, length, and enum value)
-        data.get('employmentSector', 'security') in ['security', 'general'] &&
-        data.get('securityRole', 'guard') in [
+        (!affected.hasAny(['securityWeekend36h']) || (data.get('securityWeekend36h', true) is bool)) &&
+        (!affected.hasAny(['securityIncludeHavraa']) || (data.get('securityIncludeHavraa', true) is bool)) &&
+        (!affected.hasAny(['useCompanyShuttle']) || (data.get('useCompanyShuttle', false) is bool)) &&
+        (!affected.hasAny(['isManualLabor']) || (data.get('isManualLabor', false) is bool)) &&
+        (!affected.hasAny(['autoDetectHolidays']) || (data.get('autoDetectHolidays', true) is bool)) &&
+        (!affected.hasAny(['breakPaid']) || (data.get('breakPaid', true) is bool)) &&
+        (!affected.hasAny(['autoBreakOver6h']) || (data.get('autoBreakOver6h', false) is bool)) &&
+        (!affected.hasAny(['enforce8hRestRule']) || (data.get('enforce8hRestRule', true) is bool)) &&
+        (!affected.hasAny(['enablePension']) || (data.get('enablePension', true) is bool)) &&
+        (!affected.hasAny(['enableKerenHishtalmut']) || (data.get('enableKerenHishtalmut', true) is bool)) &&
+        (!affected.hasAny(['khCapToExempt']) || (data.get('khCapToExempt', false) is bool)) &&
+        (!affected.hasAny(['preferredWorkEnabled']) || (data.get('preferredWorkEnabled', true) is bool)) &&
+        (!affected.hasAny(['preferredIsClerical']) || (data.get('preferredIsClerical', false) is bool)) &&
+        (!affected.hasAny(['preferredCount5As6']) || (data.get('preferredCount5As6', true) is bool)) &&
+        (!affected.hasAny(['preferredYear2UnemploymentEligible']) || (data.get('preferredYear2UnemploymentEligible', false) is bool)) &&
+        (!affected.hasAny(['securitySeniorityYears']) || (isNonNeg(data.get('securitySeniorityYears', 1), 100))) &&
+        (!affected.hasAny(['salaryPayDay']) || (inRange(data.get('salaryPayDay', 9), 1, 31))) &&
+        (!affected.hasAny(['minWeeklyShifts']) || (isNonNeg(data.get('minWeeklyShifts', 5), 7))) &&
+        (!affected.hasAny(['globalOvertimePay']) || (isNonNeg(data.get('globalOvertimePay', 0), 1000000))) &&
+        (!affected.hasAny(['hourlyRate']) || (isNonNeg(data.get('hourlyRate', 45), 100000))) &&
+        (!affected.hasAny(['monthlySalary']) || (isNonNeg(data.get('monthlySalary', 8190), 10000000))) &&
+        (!affected.hasAny(['monthlyHoursDivisor']) || (inRange(data.get('monthlyHoursDivisor', 182), 1, 744))) &&
+        (!affected.hasAny(['shortenedDay']) || (isNonNeg(data.get('shortenedDay', 4), 6))) &&
+        (!affected.hasAny(['holidayEveHours']) || (inRange(data.get('holidayEveHours', 7), 1, 12))) &&
+        (!affected.hasAny(['defaultBreakMinutes']) || (isNonNeg(data.get('defaultBreakMinutes', 0), 1440))) &&
+        (!affected.hasAny(['autoBreakMinutes']) || (isNonNeg(data.get('autoBreakMinutes', 30), 1440))) &&
+        (!affected.hasAny(['travelDaily']) || (isNonNeg(data.get('travelDaily', 22.6), 10000))) &&
+        (!affected.hasAny(['travelMonthlyCap']) || (isNonNeg(data.get('travelMonthlyCap', 0), 100000))) &&
+        (!affected.hasAny(['nightBonusPercent']) || (isNonNeg(data.get('nightBonusPercent', 0), 200))) &&
+        (!affected.hasAny(['creditPoints']) || (isNonNeg(data.get('creditPoints', 2.25), 50))) &&
+        (!affected.hasAny(['pensionEmployeePct']) || (isPct(data.get('pensionEmployeePct', 7)))) &&
+        (!affected.hasAny(['pensionEmployerPct']) || (isPct(data.get('pensionEmployerPct', 7.5)))) &&
+        (!affected.hasAny(['severancePct']) || (isPct(data.get('severancePct', 8.33)))) &&
+        (!affected.hasAny(['khEmployeePct']) || (isPct(data.get('khEmployeePct', 2.5)))) &&
+        (!affected.hasAny(['khEmployerPct']) || (isPct(data.get('khEmployerPct', 7.5)))) &&
+        (!affected.hasAny(['preferredMiluimDays']) || (isNonNeg(data.get('preferredMiluimDays', 0), 1500))) &&
+        (!affected.hasAny(['preferredUnemploymentDays']) || (isNonNeg(data.get('preferredUnemploymentDays', 0), 365))) &&
+        (!affected.hasAny(['preferredPriorDays']) || (isNonNeg(data.get('preferredPriorDays', 0), 365))) &&
+        (!affected.hasAny(['preferredPriorMonths']) || (isNonNeg(data.get('preferredPriorMonths', 0), 24))) &&
+        (!affected.hasAny(['employmentSector']) || (data.get('employmentSector', 'security') in ['security', 'general'])) &&
+        (!affected.hasAny(['securityRole']) || (data.get('securityRole', 'guard') in [
           'guard',
           'supervisor',
           'inspector_4d',
@@ -302,12 +299,12 @@ service cloud.firestore {
           'advanced_b_8d',
           'advanced_a_15d',
           'senior_20d'
-        ] &&
-        data.get('wageType', 'hourly') in ['hourly', 'monthly'] &&
-        data.get('workweekType', '5_days_9h') in ['5_days_9h', '5_days', '5_days_40h', '6_days'] &&
-        data.get('restDay', 'saturday') in ['saturday', 'friday', 'sunday'] &&
-        data.get('shabbatTimeMode', 'auto') in ['auto', 'manual'] &&
-        data.get('city', 'tel_aviv') in [
+        ])) &&
+        (!affected.hasAny(['wageType']) || (data.get('wageType', 'hourly') in ['hourly', 'monthly'])) &&
+        (!affected.hasAny(['workweekType']) || (data.get('workweekType', '5_days_9h') in ['5_days_9h', '5_days', '5_days_40h', '6_days'])) &&
+        (!affected.hasAny(['restDay']) || (data.get('restDay', 'saturday') in ['saturday', 'friday', 'sunday'])) &&
+        (!affected.hasAny(['shabbatTimeMode']) || (data.get('shabbatTimeMode', 'auto') in ['auto', 'manual'])) &&
+        (!affected.hasAny(['city']) || (data.get('city', 'tel_aviv') in [
           'tel_aviv',
           'jerusalem',
           'haifa',
@@ -336,13 +333,13 @@ service cloud.firestore {
           'kiryat_shmona',
           'ariel',
           'eilat'
-        ] &&
-        data.get('themePalette', 'mediterranean') in ['mediterranean', 'citrus', 'ocean', 'pomegranate'] &&
-        data.get('colorScheme', 'light') in ['light', 'dark'] &&
-        data.get('pensionBaseMode', 'regular_base') in ['regular_base', 'all_work'] &&
-        data.get('securityKhBaseMode', 'actual_base') in ['actual_base', 'min_wage'] &&
-        data.get('preferredServiceType', 'idf') in ['idf', 'national_24', 'national_marriage', 'not_eligible'] &&
-        data.get('preferredIndustry', 'hotels') in [
+        ])) &&
+        (!affected.hasAny(['themePalette']) || (data.get('themePalette', 'mediterranean') in ['mediterranean', 'citrus', 'ocean', 'pomegranate'])) &&
+        (!affected.hasAny(['colorScheme']) || (data.get('colorScheme', 'light') in ['light', 'dark'])) &&
+        (!affected.hasAny(['pensionBaseMode']) || (data.get('pensionBaseMode', 'regular_base') in ['regular_base', 'all_work'])) &&
+        (!affected.hasAny(['securityKhBaseMode']) || (data.get('securityKhBaseMode', 'actual_base') in ['actual_base', 'min_wage'])) &&
+        (!affected.hasAny(['preferredServiceType']) || (data.get('preferredServiceType', 'idf') in ['idf', 'national_24', 'national_marriage', 'not_eligible'])) &&
+        (!affected.hasAny(['preferredIndustry']) || (data.get('preferredIndustry', 'hotels') in [
           'hotels',
           'industry',
           'construction',
@@ -350,13 +347,12 @@ service cloud.firestore {
           'agriculture',
           'caregiving',
           'security_non_eligible'
-        ] &&
-        // Optional date / time string fields (accept '' when cleared in UI or strict YYYY-MM-DD / HH:MM)
-        isDateOrEmpty(data.get('employmentStartDate', '')) &&
-        isDateOrEmpty(data.get('preferredDischargeDate', '')) &&
-        isDateOrEmpty(data.get('preferredPriorStartDate', '')) &&
-        isTimeOrEmpty(data.get('shabbatStart', '')) &&
-        isTimeOrEmpty(data.get('shabbatEnd', ''));
+        ])) &&
+        (!affected.hasAny(['employmentStartDate']) || (isDateOrEmpty(data.get('employmentStartDate', '')))) &&
+        (!affected.hasAny(['preferredDischargeDate']) || (isDateOrEmpty(data.get('preferredDischargeDate', '')))) &&
+        (!affected.hasAny(['preferredPriorStartDate']) || (isDateOrEmpty(data.get('preferredPriorStartDate', '')))) &&
+        (!affected.hasAny(['shabbatStart']) || (isTimeOrEmpty(data.get('shabbatStart', '')))) &&
+        (!affected.hasAny(['shabbatEnd']) || (isTimeOrEmpty(data.get('shabbatEnd', ''))));
     }
 
     function isValidShiftDoc(data) {
@@ -451,7 +447,8 @@ service cloud.firestore {
     match /users/{userId}/meta/settings {
       allow get: if isOwner(userId);
       allow list: if false;
-      allow create, update: if isOwner(userId) && isValidSettingsDoc(request.resource.data);
+      allow create: if isOwner(userId) && isValidSettingsDoc(request.resource.data, request.resource.data.keys());
+      allow update: if isOwner(userId) && isValidSettingsDoc(request.resource.data, request.resource.data.diff(resource.data).affectedKeys());
       allow delete: if false;
     }
 
