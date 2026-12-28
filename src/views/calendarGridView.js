@@ -229,7 +229,7 @@ export function renderCalendarGridView({ viewYear, viewMonth, shifts, settings, 
                     <span>שבוע ${rowIdx + 1}: <strong>${formatMinutesToHM(row.weekNetMin)} ש׳</strong></span>
                     ${
                       isSecurity && minWeekly > 0
-                        ? `<span class="cal-week-badge ${row.weekWorkCount >= minWeekly ? 'met' : ''}">${row.weekWorkCount}/${minWeekly} משמ׳</span>`
+                        ? `<span class="${row.weekWorkCount >= minWeekly ? 'text-primary' : ''}">${row.weekWorkCount}/${minWeekly} משמ׳</span>`
                         : `<span>${row.weekWorkCount} משמ׳</span>`
                     }
                     <strong>${formatCurrencyILS(row.weekPay)}</strong>
