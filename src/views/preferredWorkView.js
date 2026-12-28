@@ -1,7 +1,5 @@
 /**
  * Lazy-loaded Preferred Work Grant (מענק עבודה מועדפת / נדרשת — 2026) full view.
- * Keeps core fields front-and-center while folding prior accumulation and legal guide
- * into clean collapsible accordions.
  */
 import { HEBREW_MONTHS, formatCurrencyILS } from '../lib/israeliLaborLaw.js';
 import {
@@ -9,7 +7,7 @@ import {
   PREFERRED_WORK_2026,
   PREFERRED_WORK_INDUSTRIES,
 } from '../lib/preferredWorkGrant.js';
-import { ICONS, M3_SHAPES } from '../lib/icons.js';
+import { ICONS } from '../lib/icons.js';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -54,21 +52,13 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
     progress: '…',
     warning: '!',
     fail: '✕',
-    pending: '•',
-  };
-
-  const criterionTagTone = {
-    pass: 'primary',
-    progress: 'secondary',
-    warning: 'tertiary',
-    fail: 'error',
-    pending: 'neutral',
+    pending: '—',
   };
 
   const formatCountdown = (daysDiff) => {
     if (daysDiff === null) return 'הזן תאריך שחרור';
     if (daysDiff > 0) return `נותרו ${daysDiff} ימים`;
-    if (daysDiff === 0) return 'חל היום!';
+    if (daysDiff === 0) return 'חל היום';
     return `חלף לפני ${Math.abs(daysDiff)} ימים`;
   };
 
@@ -80,12 +70,15 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
     Number(s.preferredUnemploymentDays || 0) > 0;
   const advancedOpen = openAccordions.has('pw-advanced') || (hasAdvancedValues && !openAccordions.has('!pw-advanced'));
   const guideOpen = openAccordions.has('pw-guide');
+  const isExceptionStatus = pw.overallStatus === 'warning' || pw.overallStatus === 'needs_setup' || statusTone === 'error';
+  const miluimTooltip =
+    pw.loggedMiluimDays > 0
+      ? `מתווספים אוטומטית +${pw.loggedMiluimDays} ימי מילואים מיומן המשמרות (סה״כ ${pw.miluimDays} ימי הארכה).`
+      : 'כל יום מילואים מאריך את המועד ביום אחד.';
 
   return `
     <!-- Compact Hero Ring & Dual Progress Card -->
     <section class="pw-hero-card" aria-label="סיכום התקדמות למענק עבודה מועדפת" id="pw-hero-card">
-      <div class="hero-shape-decor">${M3_SHAPES.softBurst}</div>
-
       <div class="pw-hero-grid">
         <div class="pw-ring-wrap" role="img" aria-label="התקדמות כוללת למענק: ${roundedPct} אחוזים">
           <svg class="pw-ring-svg" viewBox="0 0 144 144">
@@ -106,19 +99,17 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
         </div>
 
         <div style="min-width:0;width:100%">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px">
-            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
-              <span class="tag-pill ${statusTone}">${escapeHtml(pw.statusLabel)}</span>
-              ${
-                pw.supportsAgriculturePartial
-                  ? `<span class="tag-pill secondary">חקלאות: 4 ח׳ / 100 י׳ (${formatCurrencyILS(pw.estimatedAgricultureGrant)})</span>`
-                  : ''
-              }
-            </div>
-            <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift">
-              <span class="icon">${ICONS.add}</span>
-              <span>הוסף משמרת</span>
-            </button>
+          <div class="inline-meta" style="margin-bottom:8px">
+            ${
+              isExceptionStatus
+                ? `<span class="tag-pill ${statusTone}">${escapeHtml(pw.statusLabel)}</span>`
+                : `<span class="pw-status-text">${escapeHtml(pw.statusLabel)}</span>`
+            }
+            ${
+              pw.supportsAgriculturePartial
+                ? `<span class="pw-status-text">חקלאות: 4 ח׳ / 100 י׳ (${formatCurrencyILS(pw.estimatedAgricultureGrant)})</span>`
+                : ''
+            }
           </div>
 
           <div class="tabular" style="display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;margin-bottom:10px">
@@ -166,11 +157,11 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
           <div class="pw-hero-stats tabular">
             <div class="pw-mini-stat">
               <span>נותרו להשלמה</span>
-              <strong>${pw.remainingDaysFull} י׳ · ${pw.remainingMonthsFull.toFixed(1)} ח׳</strong>
+              <strong>${pw.remainingDaysFull} ימים, ${pw.remainingMonthsFull.toFixed(1)} ח׳</strong>
             </div>
             <div class="pw-mini-stat">
               <span>שווי נצבר עד כה</span>
-              <strong style="color:var(--md-primary)">${formatCurrencyILS(pw.accruedValueILS)}</strong>
+              <strong class="text-primary">${formatCurrencyILS(pw.accruedValueILS)}</strong>
             </div>
             <div class="pw-mini-stat">
               <span>סיום משוער</span>
@@ -189,7 +180,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
     ${
       pw.alerts.length > 0
         ? `
-      <section class="insights-stack" aria-label="התראות למענק עבודה מועדפת">
+      <section class="insights-stack no-print" aria-label="התראות למענק עבודה מועדפת">
         ${pw.alerts
           .slice(0, 3)
           .map(
@@ -208,17 +199,16 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
     }
 
     <!-- Configuration & Live 5-Criterion Checklist -->
-    <section class="section-grid" aria-label="הגדרות ובדיקת תנאי זכאות">
+    <section class="section-grid no-print" aria-label="הגדרות ובדיקת תנאי זכאות">
       <!-- Card A: Core Eligibility Inputs + Collapsible Advanced -->
       <div class="surface-card">
         <div class="card-header">
-          <div>
-            <h2>נתוני הזכאות שלך</h2>
-            <div class="card-subtitle">נשמר אוטומטית ומחשב את המועדים והמענק</div>
-          </div>
-          <span class="tag-pill ${pw.industryEligible && pw.serviceEligible ? 'primary' : 'error'}">
-            ${pw.industryEligible && pw.serviceEligible ? 'פרופיל זכאי' : 'נדרשת בדיקה'}
-          </span>
+          <h2>נתוני הזכאות שלך</h2>
+          ${
+            !(pw.industryEligible && pw.serviceEligible)
+              ? `<span class="tag-pill error">נדרשת בדיקה</span>`
+              : ''
+          }
         </div>
 
         <div class="field-row-2">
@@ -248,32 +238,21 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="pw-miluim-days">ימי מילואים ידניים נוספים</label>
-            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="1500" step="1" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
-            <span class="field-hint">${
-              pw.loggedMiluimDays > 0
-                ? `מתווספים אוטומטית +${pw.loggedMiluimDays} ימי מילואים מיומן המשמרות (סה״כ ${pw.miluimDays} ימי הארכה).`
-                : 'כל יום מילואים מאריך את הדדליין ביום (ניתן גם לתעד ימי מילואים ישירות ביומן).'
-            }</span>
+            <label class="field-label" for="pw-miluim-days" title="${escapeHtml(miluimTooltip)}">ימי מילואים נוספים</label>
+            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="1500" step="1" title="${escapeHtml(miluimTooltip)}" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
           </div>
         </div>
 
-        <div class="m3-switch-row">
-          <div>
-            <div class="field-label">תפקיד פקידותי / משרדי?</div>
-            <div class="field-hint">קבלה, מזכירות, הנה"ח ומוקדנות אינם מוכרים באף ענף</div>
-          </div>
+        <div class="m3-switch-row" title="קבלה, מזכירות, הנה״ח ומוקדנות אינם מוכרים באף ענף">
+          <div class="field-label">תפקיד פקידותי / משרדי</div>
           <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredIsClerical ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredIsClerical" aria-label="תפקיד פקידותי"></button>
         </div>
 
         ${
           pw.startedWithinFirstYear === false
             ? `
-          <div class="m3-switch-row" style="background:color-mix(in srgb, var(--md-tertiary-container) 45%, transparent);padding:10px 12px;border-radius:16px">
-            <div>
-              <div class="field-label">צברת 12 חודשי עבודה/שירות/מילואים מתוך 18 לפני ההתחלה?</div>
-              <div class="field-hint">חובה רק בהתחלה מעל שנה מהשחרור (לא אומר שהיית מובטל — נספרים עד 6 ח׳ שירות חובה + מילואים + כל עבודה כשכיר)</div>
-            </div>
+          <div class="m3-switch-row" style="background:color-mix(in srgb, var(--md-tertiary-container) 45%, transparent)" title="חובה רק בהתחלה מעל שנה מהשחרור — נספרים עד 6 ח׳ שירות חובה, מילואים ועבודה כשכיר">
+            <div class="field-label">צברת 12 חודשי עבודה/שירות מתוך 18 לפני ההתחלה</div>
             <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredYear2UnemploymentEligible ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredYear2UnemploymentEligible" aria-label="אימות תקופת אכשרה בשנה השנייה"></button>
           </div>`
             : ''
@@ -295,7 +274,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
 
             <div class="field-row-2">
               <div class="field-group">
-                <label class="field-label" for="pw-prior-start">תאריך התחלה קודם (לפטור שנה 1)</label>
+                <label class="field-label" for="pw-prior-start">תאריך התחלה קודם</label>
                 <input id="pw-prior-start" class="m3-input tabular" type="date" value="${escapeHtml(s.preferredPriorStartDate || '')}" data-setting-input="preferredPriorStartDate" />
               </div>
               <div class="field-group">
@@ -304,20 +283,18 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
               </div>
             </div>
 
-            <div class="m3-switch-row">
-              <div>
-                <div class="field-label">המרת שבוע 5 ימים = 6 ימים מוכרים</div>
-                <div class="field-hint">${s.workweekType === '6_days' ? 'שבוע העבודה מוגדר כ-6 ימים (ספירה 1:1)' : 'כלל ביטוח לאומי למקום של 5 ימי עבודה בשבוע'}</div>
-              </div>
-              <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredCount5As6 !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredCount5As6" aria-label="כלל 5 ימים שווים 6"></button>
-            </div>
+            ${
+              s.workweekType !== '6_days'
+                ? `<div class="m3-switch-row" title="כלל ביטוח לאומי למקום של 5 ימי עבודה בשבוע">
+                    <div class="field-label">המרת שבוע 5 ימים = 6 ימים מוכרים</div>
+                    <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredCount5As6 !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredCount5As6" aria-label="כלל 5 ימים שווים 6"></button>
+                  </div>`
+                : ''
+            }
 
             <div class="m3-switch-row" style="margin-bottom:0">
-              <div>
-                <div class="field-label">הצג פס מעקב קומפקטי במסך הראשי</div>
-                <div class="field-hint">שורה אחת מהירה בראש מסך "משמרות"</div>
-              </div>
-              <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredWorkEnabled !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredWorkEnabled" aria-label="הצג פס מועדפת בדשבורד"></button>
+              <div class="field-label">הצג פס מעקב במסך משמרות</div>
+              <button type="button" class="m3-switch" role="switch" aria-checked="${s.preferredWorkEnabled !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="preferredWorkEnabled" aria-label="הצג פס מועדפת במסך משמרות"></button>
             </div>
           </div>
         </details>
@@ -326,26 +303,27 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
       <!-- Card B: Live 5 Criteria Checklist + Statutory Deadlines -->
       <div class="surface-card">
         <div class="card-header">
-          <div>
-            <h2>5 תנאי הזכאות ולוח מועדים</h2>
-            <div class="card-subtitle">בדיקה אוטומטית מול המשמרות שלך</div>
-          </div>
-          <span class="tag-pill neutral tabular">${pw.criteria.filter((c) => c.status === 'pass').length} / ${pw.criteria.length} הושלמו</span>
+          <h2>5 תנאי הזכאות ולוח מועדים</h2>
+          <span class="card-header-meta tabular">${pw.criteria.filter((c) => c.status === 'pass').length} מתוך ${pw.criteria.length} הושלמו</span>
         </div>
 
         <div class="pw-criteria-list">
           ${pw.criteria
-            .map(
-              (c) => `
+            .map((c) => {
+              const isErr = c.status === 'fail' || c.status === 'warning';
+              const summaryHtml = isErr
+                ? `<span class="tag-pill ${c.status === 'fail' ? 'error' : 'tertiary'} tabular">${escapeHtml(c.summary)}</span>`
+                : `<span class="pw-criterion-summary tabular">${escapeHtml(c.summary)}</span>`;
+              return `
             <div class="pw-criterion-item">
-              <span class="pw-criterion-dot ${c.status}" aria-hidden="true">${criterionDotSymbol[c.status] || '•'}</span>
+              <span class="pw-criterion-dot ${c.status}" aria-hidden="true">${criterionDotSymbol[c.status] || '—'}</span>
               <div style="min-width:0">
                 <div class="pw-criterion-title">${escapeHtml(c.title)}</div>
                 <div class="pw-criterion-detail">${escapeHtml(c.detail)}</div>
               </div>
-              <span class="tag-pill ${criterionTagTone[c.status] || 'neutral'} tabular">${escapeHtml(c.summary)}</span>
-            </div>`,
-            )
+              ${summaryHtml}
+            </div>`;
+            })
             .join('')}
         </div>
 
@@ -353,7 +331,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
           <div class="pw-timeline-box">
             <span>תום שנה 1 (12 ח׳)</span>
             <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.year1Deadline)}</bdi></strong>
-            <small>${pw.startedWithinFirstYear === true ? '✓ פטור מאבטלה' : formatCountdown(pw.daysUntilYear1Deadline)}</small>
+            <small>${pw.startedWithinFirstYear === true ? 'פטור מאבטלה' : formatCountdown(pw.daysUntilYear1Deadline)}</small>
           </div>
           <div class="pw-timeline-box">
             <span>יעד השלמה (24 ח׳${pw.miluimDays > 0 ? `+${pw.miluimDays}` : ''})</span>
@@ -361,7 +339,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
             <small>${formatCountdown(pw.daysUntilCompletionDeadline)}</small>
           </div>
           <div class="pw-timeline-box">
-            <span>דדליין תביעה (42 ח׳)</span>
+            <span>מועד הגשת תביעה (42 ח׳)</span>
             <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.claimDeadline)}</bdi></strong>
             <small>${formatCountdown(pw.daysUntilClaimDeadline)}</small>
           </div>
@@ -375,19 +353,15 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
         ? `
       <section class="surface-card" style="margin-bottom:16px" aria-label="פירוט חודשי לטופס אישור מעסיק 1520">
         <div class="card-header">
-          <div>
-            <h2>פירוט חודשי לאישור מעסיק (טופס בל/1520)</h2>
-            <div class="card-subtitle">${pw.loggedActualFullDays} ימים מלאים${pw.fiveToSixBonusDays > 0 ? ` + ${pw.fiveToSixBonusDays} בונוס 5→6` : ''}${pw.partialShortDaysCount > 0 ? ` · ${pw.partialShortDaysCount} ימים מתחת ל-7ש׳` : ''}${pw.excludedLeaveShifts > 0 ? ` · ${pw.excludedLeaveShifts} ימי חופשה/מחלה/מילואים הוחרגו` : ''}</div>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
-            <span class="tag-pill primary tabular">${pw.loggedCreditedDays} ימים מהיומן</span>
-            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-1520-csv" title="ייצא טבלת בל/1520 לקובץ CSV">
+          <h2>פירוט חודשי לאישור מעסיק (טופס בל/1520)</h2>
+          <div class="no-print" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-1520-csv" title="ייצא טבלת בל/1520 לקובץ אקסל">
               <span class="icon">${ICONS.download}</span>
-              <span>CSV בל/1520</span>
+              <span>ייצוא בל/1520 לאקסל</span>
             </button>
-            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="print-report" title="הדפס סיכום בל/1520">
+            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="print-report" title="הדפס דוח בל/1520">
               <span class="icon">${ICONS.print}</span>
-              <span>הדפס</span>
+              <span>הדפס דוח</span>
             </button>
           </div>
         </div>
@@ -414,7 +388,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
                   <td>${m.actualFullDays}</td>
                   <td>${m.bonus5To6Days > 0 ? `+${m.bonus5To6Days}` : '0'}</td>
                   <td><strong>${m.creditedDays}</strong></td>
-                  <td>${m.partialShortDays > 0 ? `<span style="color:var(--md-error)">${m.partialShortDays}</span>` : '0'}</td>
+                  <td>${m.partialShortDays > 0 ? `<span class="text-error">${m.partialShortDays}</span>` : '0'}</td>
                   <td>${m.totalNetHours.toFixed(1)} ש׳</td>
                   <td><strong>${m.monthFraction.toFixed(2)}</strong> ח׳</td>
                 </tr>`,
@@ -437,7 +411,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
     }
 
     <!-- Collapsible Full Legal Guide -->
-    <details class="m3-accordion m3-accordion-card" data-accordion-id="pw-guide" ${guideOpen ? 'open' : ''}>
+    <details class="m3-accordion m3-accordion-card no-print" data-accordion-id="pw-guide" ${guideOpen ? 'open' : ''}>
       <summary>מדריך מלא למענק עבודה מועדפת (2026) — 6 ענפים, כללי אבטחה, חקלאות ומס הכנסה</summary>
       <div class="m3-accordion-body">
         <div class="law-grid">
@@ -454,8 +428,8 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
             <h3>150 ימים + 6 חודשים, מענק חלקי ומס הכנסה</h3>
             <ul>
               <li><strong>תנאי כפול מצטבר:</strong> חובה להשלים גם <strong>150 ימים</strong> (שבוע 5 ימים מלאים = 6 ימים) וגם <strong>6 חודשים מלאים</strong>. חופשה, מחלה ומילואים לא נספרים.</li>
-              <li><strong>סכומי 2026:</strong> מענק מלא <strong>${PREFERRED_WORK_2026.FULL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong> · חלקי בחקלאות (4 ח׳ / 100 ימים) <strong>${PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong> · קיזוז אבטלה (11 ח׳ לפני התחלה): <code>ימים / 138</code>.</li>
-              <li><strong>תביעה ומס הכנסה:</strong> טופס <code>בל/1502</code> + <code>1520</code> עד 42 ח׳ מהשחרור. המענק <strong>חייב במס הכנסה</strong> ללא ניכוי במקור — בצע תיאום מס / נצל נקודות זיכוי לחייל משוחרר.</li>
+              <li><strong>סכומי 2026:</strong> מענק מלא <strong>${PREFERRED_WORK_2026.FULL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong>, חלקי בחקלאות (4 ח׳ / 100 ימים) <strong>${PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong>, קיזוז אבטלה (11 ח׳ לפני התחלה): <code>ימים / 138</code>.</li>
+              <li><strong>תביעה ומס הכנסה:</strong> טופס <code>בל/1502</code> + <code>1520</code> עד 42 ח׳ מהשחרור. המענק <strong>חייב במס הכנסה</strong> ללא ניכוי במקור — בצע תיאום מס או נצל נקודות זיכוי לחייל משוחרר.</li>
             </ul>
           </section>
         </div>
