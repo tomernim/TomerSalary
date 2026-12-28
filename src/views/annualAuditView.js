@@ -500,11 +500,11 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
               <span class="icon">${ICONS.chevronLeft}</span>
             </button>
           </div>
-          ${
+          <span id="audit-clear-slot" style="display:contents">${
             filledCount > 0
               ? `<button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="audit-clear-month" data-month-key="${monthKey}">נקה שדות</button>`
               : ''
-          }
+          }</span>
         </div>
       </div>
 
@@ -520,7 +520,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
           : ''
       }
 
-      ${
+      <div id="audit-summary-slot">${
         filledCount > 0
           ? `<div class="audit-summary-strip tabular">
               <span>נבדקו <strong>${filledCount}</strong> סעיפים בתלוש</span>
@@ -539,7 +539,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
               }
             </div>`
           : ''
-      }
+      }</div>
 
       <div class="law-table-wrap">
         <table class="law-table audit-table tabular">
@@ -609,8 +609,8 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                       data-month-key="${monthKey}"
                     />
                   </td>
-                  <td class="${diffClass}"><strong><bdi class="ltr-inline">${diffText}</bdi></strong></td>
-                  <td>${statusHtml}</td>
+                  <td class="${diffClass}" data-audit-diff="${r.key}"><strong><bdi class="ltr-inline">${diffText}</bdi></strong></td>
+                  <td data-audit-status="${r.key}">${statusHtml}</td>
                 </tr>`;
               })
               .join('')}
@@ -618,7 +618,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
         </table>
       </div>
 
-      ${
+      <div id="audit-diagnostics-slot">${
         diagnostics.length > 0
           ? `<div class="insights-stack" style="margin-top:16px;margin-bottom:0">
               ${diagnostics
@@ -635,9 +635,49 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                 .join('')}
             </div>`
           : ''
-      }
+      }</div>
     </section>
   `;
+}
+
+/**
+ * Updates only the calculated diff, status, summary, clear-button, and diagnostic slots
+ * inside `#panel-annual-content` so active `<input type="number">` fields are never replaced
+ * mid-keystroke (preserving native focus, caret position, and decimal entry).
+ */
+export function patchPayslipAuditDom(panel, viewArgs) {
+  const doc = panel?.ownerDocument;
+  if (!panel || !doc) return false;
+
+  const tmp = doc.createElement('template');
+  tmp.innerHTML = renderAnnualAuditView({ ...viewArgs, annualSubTab: 'audit' });
+  const nextDoc = tmp.content;
+
+  for (const slotId of ['audit-clear-slot', 'audit-summary-slot', 'audit-diagnostics-slot']) {
+    const liveSlot = panel.querySelector(`#${slotId}`);
+    const nextSlot = nextDoc.querySelector(`#${slotId}`);
+    if (!liveSlot || !nextSlot) return false;
+    liveSlot.innerHTML = nextSlot.innerHTML;
+  }
+
+  for (const nextDiff of nextDoc.querySelectorAll('[data-audit-diff]')) {
+    const key = nextDiff.getAttribute('data-audit-diff');
+    const liveDiff = panel.querySelector(`[data-audit-diff="${key}"]`);
+    if (liveDiff) {
+      liveDiff.className = nextDiff.className;
+      liveDiff.innerHTML = nextDiff.innerHTML;
+    }
+  }
+
+  for (const nextStatus of nextDoc.querySelectorAll('[data-audit-status]')) {
+    const key = nextStatus.getAttribute('data-audit-status');
+    const liveStatus = panel.querySelector(`[data-audit-status="${key}"]`);
+    if (liveStatus) {
+      liveStatus.innerHTML = nextStatus.innerHTML;
+    }
+  }
+
+  return true;
 }
 
 export function renderAnnualAuditView({
@@ -698,3 +738,5 @@ export function renderAnnualAuditView({
     </div>
   `;
 }
+
+renderAnnualAuditView.patchDom = patchPayslipAuditDom;
