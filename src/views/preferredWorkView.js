@@ -79,6 +79,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
   return `
     <!-- Compact Hero Ring & Dual Progress Card -->
     <section class="pw-hero-card" aria-label="סיכום התקדמות למענק עבודה מועדפת" id="pw-hero-card">
+      <div class="hero-shape-decor" aria-hidden="true"><svg viewBox="0 0 200 200" fill="currentColor" focusable="false" aria-hidden="true"><path d="M100,6 C110.3,6 111.3,26.4 119.2,28.5 C127,30.6 138,13.4 147,18.6 C156,23.8 146.6,41.9 152.3,47.7 C158.1,53.4 176.2,44 181.4,53 C186.6,62 169.4,73 171.5,80.8 C173.6,88.7 194,89.7 194,100 C194,110.3 173.6,111.3 171.5,119.2 C169.4,127 186.6,138 181.4,147 C176.2,156 158.1,146.6 152.3,152.3 C146.6,158.1 156,176.2 147,181.4 C138,186.6 127,169.4 119.2,171.5 C111.3,173.6 110.3,194 100,194 C89.7,194 88.7,173.6 80.8,171.5 C73,169.4 62,186.6 53,181.4 C44,176.2 53.4,158.1 47.7,152.3 C41.9,146.6 23.8,156 18.6,147 C13.4,138 30.6,127 28.5,119.2 C26.4,111.3 6,110.3 6,100 C6,89.7 26.4,88.7 28.5,80.8 C30.6,73 13.4,62 18.6,53 C23.8,44 41.9,53.4 47.7,47.7 C53.4,41.9 44,23.8 53,18.6 C62,13.4 73,30.6 80.8,28.5 C88.7,26.4 89.7,6 100,6Z" /></svg></div>
       <div class="pw-hero-grid">
         <div class="pw-ring-wrap" role="img" aria-label="התקדמות כוללת למענק: ${roundedPct} אחוזים">
           <svg class="pw-ring-svg" viewBox="0 0 144 144">
