@@ -3496,6 +3496,8 @@ button:disabled {
 }
 
 .audit-input {
+  direction: ltr;
+  text-align: left;
   min-height: 36px;
   max-width: 132px;
   padding: 6px 10px;
