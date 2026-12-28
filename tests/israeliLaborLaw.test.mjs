@@ -39,6 +39,10 @@ import {
   PREFERRED_WORK_2026,
 } from '../src/lib/preferredWorkGrant.js';
 import { createSampleShiftsForMonth } from '../src/lib/sampleData.js';
+import {
+  patchPayslipAuditDom,
+  renderAnnualAuditView,
+} from '../src/views/annualAuditView.js';
 
 const baseSettings = {
   ...DEFAULT_SETTINGS,
@@ -2026,6 +2030,138 @@ test('80. firestore.rules schema parity: every DEFAULT_SETTINGS, customTemplate 
       `Custom template key "${key}" is missing from firestore.rules!`,
     );
   }
+});
+
+test('81. Payslip audit live DOM patching updates diffs & diagnostics without replacing <input> nodes (no reversed digits)', () => {
+  function extractBalancedElementInner(html, id) {
+    const idIdx = html.indexOf(`id="${id}"`);
+    assert.notEqual(idIdx, -1, `Missing element #${id}`);
+    const openStart = html.lastIndexOf('<', idIdx);
+    const tagMatch = html.slice(openStart).match(/^<([a-z0-9-]+)/i);
+    const tag = tagMatch[1].toLowerCase();
+    const contentStart = html.indexOf('>', idIdx) + 1;
+    const tagRe = new RegExp(`<(\\/?)${tag}\\b[^>]*>`, 'gi');
+    tagRe.lastIndex = contentStart;
+    let depth = 1;
+    let m;
+    while ((m = tagRe.exec(html)) !== null) {
+      depth += m[1] === '/' ? -1 : 1;
+      if (depth === 0) return html.slice(contentStart, m.index);
+    }
+    throw new Error(`Unclosed #${id}`);
+  }
+
+  function parseAuditFragment(html) {
+    const slots = {};
+    for (const id of ['audit-clear-slot', 'audit-summary-slot', 'audit-diagnostics-slot']) {
+      slots[id] = { innerHTML: extractBalancedElementInner(html, id) };
+    }
+    const diffs = new Map();
+    for (const m of html.matchAll(/<td\b([^>]*)data-audit-diff="([^"]+)"([^>]*)>([\s\S]*?)<\/td>/g)) {
+      const attrs = `${m[1]} ${m[3]}`;
+      const cls = attrs.match(/class="([^"]*)"/)?.[1] || '';
+      diffs.set(m[2], {
+        className: cls,
+        innerHTML: m[4],
+        getAttribute: (name) => (name === 'data-audit-diff' ? m[2] : null),
+      });
+    }
+    const statuses = new Map();
+    for (const m of html.matchAll(/<td\b[^>]*data-audit-status="([^"]+)"[^>]*>([\s\S]*?)<\/td>/g)) {
+      statuses.set(m[1], {
+        innerHTML: m[2],
+        getAttribute: (name) => (name === 'data-audit-status' ? m[1] : null),
+      });
+    }
+    const inputs = new Map();
+    for (const m of html.matchAll(/<input\b[^>]*data-audit-input="([^"]+)"[^>]*>/g)) {
+      inputs.set(m[1], { rawTag: m[0] });
+    }
+    return {
+      inputs,
+      querySelector(sel) {
+        if (sel.startsWith('#')) return slots[sel.slice(1)] || null;
+        const dm = sel.match(/^\[data-audit-diff="([^"]+)"\]$/);
+        if (dm) return diffs.get(dm[1]) || null;
+        const sm = sel.match(/^\[data-audit-status="([^"]+)"\]$/);
+        if (sm) return statuses.get(sm[1]) || null;
+        const im = sel.match(/^\[data-audit-input="([^"]+)"\]$/);
+        if (im) return inputs.get(im[1]) || null;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '[data-audit-diff]') return [...diffs.values()];
+        if (sel === '[data-audit-status]') return [...statuses.values()];
+        return [];
+      },
+    };
+  }
+
+  const shifts = [
+    { id: 'a1', date: '2026-12-13', startTime: '08:00', endTime: '18:00', entryType: 'work' },
+    { id: 'a2', date: '2026-12-14', startTime: '08:00', endTime: '18:00', entryType: 'work' },
+  ];
+  const auditInputs = {};
+  const baseArgs = {
+    shifts,
+    settings: baseSettings,
+    annualYear: 2026,
+    annualSubTab: 'audit',
+    auditYear: 2026,
+    auditMonth: 12,
+    auditInputs,
+  };
+
+  const initialHtml = renderAnnualAuditView(baseArgs);
+  const panel = parseAuditFragment(initialHtml);
+  panel.ownerDocument = {
+    createElement(tag) {
+      assert.equal(tag, 'template');
+      return {
+        _html: '',
+        set innerHTML(val) {
+          this._html = val;
+          this.content = parseAuditFragment(val);
+        },
+      };
+    },
+  };
+
+  const hoursInputRef = panel.querySelector('[data-audit-input="totalHours"]');
+  assert.ok(hoursInputRef.rawTag.includes('dir="ltr"'));
+  assert.equal(panel.querySelector('#audit-clear-slot').innerHTML, '');
+  assert.equal(panel.querySelector('#audit-summary-slot').innerHTML, '');
+
+  // Simulate typing '1', then '2', then '3' -> value progresses '1' -> '12' -> '123' while <input> node stays untouched
+  for (const typed of ['1', '12', '123']) {
+    auditInputs['2026-12'] = { totalHours: typed };
+    const ok = patchPayslipAuditDom(panel, { ...baseArgs, auditInputs });
+    assert.equal(ok, true);
+    assert.equal(
+      panel.querySelector('[data-audit-input="totalHours"]'),
+      hoursInputRef,
+      'Active <input> DOM node must not be replaced during live typing',
+    );
+  }
+
+  // At 123 hours vs 20.00 expected hours -> +103.00 hours favorable diff, clear button & summary strip visible
+  assert.ok(panel.querySelector('#audit-clear-slot').innerHTML.includes('נקה שדות'));
+  assert.ok(panel.querySelector('#audit-summary-slot').innerHTML.includes('נבדקו <strong>1</strong>'));
+  assert.ok(panel.querySelector('[data-audit-diff="totalHours"]').innerHTML.includes('+103.00'));
+  assert.equal(panel.querySelector('[data-audit-diff="totalHours"]').className, 'audit-diff-pos');
+
+  // Typing a low hour count (e.g. '12') triggers the missing-hours legal diagnostic banner live
+  auditInputs['2026-12'] = { totalHours: '12' };
+  patchPayslipAuditDom(panel, { ...baseArgs, auditInputs });
+  assert.ok(panel.querySelector('#audit-diagnostics-slot').innerHTML.includes('חוסר של 8.00 שעות'));
+
+  // Clearing the input removes summary, clear button, and diagnostics
+  delete auditInputs['2026-12'];
+  patchPayslipAuditDom(panel, { ...baseArgs, auditInputs });
+  assert.equal(panel.querySelector('#audit-clear-slot').innerHTML, '');
+  assert.equal(panel.querySelector('#audit-summary-slot').innerHTML, '');
+  assert.equal(panel.querySelector('#audit-diagnostics-slot').innerHTML, '');
+  assert.ok(panel.querySelector('[data-audit-status="totalHours"]').innerHTML.includes('ממתין להזנה'));
 });
 
 
