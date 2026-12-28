@@ -918,6 +918,9 @@ button:disabled {
    ========================================================================== */
 
 .summary-strip {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -928,6 +931,33 @@ button:disabled {
   background: var(--md-hero-bg);
   color: var(--md-on-primary-container);
   margin-bottom: 14px;
+}
+
+.summary-strip > :not(.hero-shape-decor) {
+  position: relative;
+  z-index: 1;
+}
+
+.hero-shape-decor {
+  position: absolute;
+  top: -64px;
+  inset-inline-end: -46px;
+  width: 172px;
+  height: 172px;
+  color: var(--md-hero-accent);
+  opacity: 0.75;
+  pointer-events: none;
+  user-select: none;
+  z-index: 0;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  animation: gentleSpin 40s linear infinite;
+}
+
+.hero-shape-decor svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .summary-period {
@@ -1249,14 +1279,16 @@ button:disabled {
   background: var(--md-primary);
   border-radius: 0;
   height: 100%;
-  transition: width 450ms var(--md-motion-spatial);
+  will-change: width;
+  transition: width var(--md-duration-slow) var(--md-motion-spatial);
 }
 
 .week-bar-ot {
   background: var(--md-tertiary);
   border-radius: 0;
   height: 100%;
-  transition: width 450ms var(--md-motion-spatial);
+  will-change: width;
+  transition: width var(--md-duration-slow) var(--md-motion-spatial);
 }
 
 .week-cap-line {
@@ -2212,7 +2244,8 @@ button:disabled {
   height: 100%;
   border-radius: 0;
   background: var(--md-primary);
-  transition: width 420ms var(--md-motion-spatial);
+  will-change: width;
+  transition: width var(--md-duration-slow) var(--md-motion-spatial);
 }
 
 .pw-bar-fill.tone-secondary {
@@ -2658,6 +2691,15 @@ button:disabled {
 /* ==========================================================================
    Animations
    ========================================================================== */
+
+@keyframes gentleSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
 
 @keyframes modalSpring {
   from {
@@ -3272,6 +3314,19 @@ button:disabled {
     animation-iteration-count: 1 !important;
     transition: none !important;
   }
+
+  .hero-shape-decor {
+    animation: none !important;
+    transform: none !important;
+    will-change: auto;
+  }
+
+  .pw-bar-fill,
+  .week-bar-reg,
+  .week-bar-ot {
+    transition: none !important;
+    will-change: auto;
+  }
 }
 
 /* ==========================================================================
@@ -3489,6 +3544,7 @@ button:disabled {
   .nav-rail,
   .mobile-nav,
   .top-bar-actions,
+  .hero-shape-decor,
   .shifts-header,
   .shifts-toolbar,
   .shifts-filter-bar,
