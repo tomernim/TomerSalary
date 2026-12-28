@@ -1,6 +1,5 @@
 /**
  * Lazy-loaded Israeli Labor Law, Security Sector & 9 Statutory Holidays Guide View.
- * Organized into 3 focused sub-tabs to eliminate long vertical scrolling.
  */
 import {
   HEBREW_DAYS_FULL,
@@ -43,8 +42,7 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
       return `
         <tr class="${isActive ? 'is-active-role' : ''}">
           <td>
-            ${escapeHtml(role.name)}
-            ${isActive ? ' <span class="tag-pill primary" style="margin-right:6px">הדרגה שלך</span>' : ''}
+            ${escapeHtml(role.name)}${isActive ? ' (הדרגה שלך)' : ''}
           </td>
           <td class="tabular"><strong>${w2026.hourly.toFixed(2)} ₪</strong> <span style="opacity:0.7">(${w2026.monthly.toLocaleString('he-IL')} ₪)</span></td>
           <td class="tabular"><strong>${w2027Jan.hourly.toFixed(2)} ₪</strong> <span style="opacity:0.7">(${w2027Jan.monthly.toLocaleString('he-IL')} ₪)</span></td>
@@ -56,11 +54,7 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
     tabBodyHtml = `
       <section class="surface-card" style="margin-bottom:16px" aria-label="זכויות ענף השמירה והאבטחה 2026-2027">
         <div class="card-header">
-          <div>
-            <h2>שכר מינימום מדורג בענף השמירה והאבטחה (2026–2027)</h2>
-            <div class="card-subtitle">צווי ההרחבה 2014 + 2022, חוזר ועדת המעקב מרץ 2026 ופעימות ינואר/אפריל 2027</div>
-          </div>
-          <span class="tag-pill primary">צו הרחבה 2014 + 2022</span>
+          <h2>שכר מינימום מדורג בענף השמירה והאבטחה (2026–2027)</h2>
         </div>
 
         <div class="law-table-wrap">
@@ -91,8 +85,8 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
         <article class="law-card">
           <h3>פנסיה מוגדלת וקרן השתלמות חובה</h3>
           <ul>
-            <li><strong>פנסיה על יסוד + הבראה:</strong> <strong>7% עובד</strong> · <strong>7.5% מעסיק</strong> · <strong>8.33% פיצויים</strong>.</li>
-            <li><strong>פנסיה על נוספות, שבת וחג:</strong> <strong>7% עובד</strong> · <strong>7.5% מעסיק</strong> · <strong>6% פיצויים</strong>.</li>
+            <li><strong>פנסיה על יסוד + הבראה:</strong> <strong>7% עובד</strong>, <strong>7.5% מעסיק</strong>, <strong>8.33% פיצויים</strong>.</li>
+            <li><strong>פנסיה על נוספות, שבת וחג:</strong> <strong>7% עובד</strong>, <strong>7.5% מעסיק</strong>, <strong>6% פיצויים</strong>.</li>
             <li><strong>נסיעות:</strong> <strong>5% עובד</strong> + <strong>5% מעסיק</strong> לפנסיה.</li>
             <li><strong>קרן השתלמות חובה:</strong> <strong>2.5% עובד</strong> + <strong>7.5% מעסיק</strong> — בצו 2022 על מינימום (35.40 ₪) + הבראה, ובהסכם העבודה (סעיף 24) <strong>תנאי מיטיב על שכר היסוד בפועל + הבראה</strong> (רטרואקטיבית בתום חודשיים).</li>
           </ul>
@@ -101,9 +95,9 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
         <article class="law-card">
           <h3>דמי הבראה חודשיים, שי לחג וחופשה</h3>
           <ul>
-            <li><strong>הבראה חודשית:</strong> <strong>511.60 ₪/יום</strong> (1/12 יחסי מדי חודש): שנים 1–3: 7 ימים · 4–10: 9 · 11–15: 10 · 16–19: 11 · 20–24: 12 · 25+: 13.</li>
+            <li><strong>הבראה חודשית:</strong> <strong>511.60 ₪/יום</strong> (1/12 יחסי מדי חודש): שנים 1–3: 7 ימים, 4–10: 9, 11–15: 10, 16–19: 11, 20–24: 12, 25+: 13.</li>
             <li><strong>שי לחג במזומן בלבד:</strong> <strong>300 ₪</strong> בראש השנה ו-<strong>300 ₪</strong> בפסח בתלוש — אסור להחליף בתווים.</li>
-            <li><strong>חופשה שנתית מוגדלת:</strong> שנים 1–4: 12 ימים · שנה 5: 13 · שנה 6: 18 · שנים 7–8: 19 · שנה 9+: 23.</li>
+            <li><strong>חופשה שנתית מוגדלת:</strong> שנים 1–4: 12 ימים, שנה 5: 13, שנה 6: 18, שנים 7–8: 19, שנה 9+: 23.</li>
           </ul>
         </article>
 
@@ -120,39 +114,27 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
     `;
   } else if (activeTab === 'holidays') {
     const yearHolidays = getStatutoryHolidaysForYear(holidayGuideYear);
-    const baseYears = [2026, 2027, 2028];
-    const holidayYearChoices = baseYears.includes(holidayGuideYear)
-      ? baseYears
-      : [holidayGuideYear - 1, holidayGuideYear, holidayGuideYear + 1];
     const isAutoTimes = s.shabbatTimeMode !== 'manual';
     const activeCity = getCityById(s.city);
+    const timesContext = isAutoTimes
+      ? activeCity.name
+      : `${s.shabbatStart}–${s.shabbatEnd}`;
 
     tabBodyHtml = `
       <section class="surface-card" aria-label="לוח 9 ימי החג הממלכתיים">
         <div class="card-header">
-          <div>
-            <h2>לוח 9 ימי החג המזכים ב-150%+ לשנת ${holidayGuideYear}</h2>
-            <div class="card-subtitle">מזוהה אוטומטית לפי הלוח העברי ${
-              isAutoTimes
-                ? `וזמני כניסה/יציאה ב<strong>${escapeHtml(activeCity.name)}</strong>`
-                : `(שעות ידניות: ${escapeHtml(s.shabbatStart)}–${escapeHtml(s.shabbatEnd)})`
-            }</div>
+          <div class="inline-meta">
+            <h2>9 ימי החג הממלכתיים (${holidayGuideYear})</h2>
+            <span class="card-header-meta">${escapeHtml(timesContext)}</span>
           </div>
-          <div class="holiday-year-controls">
-            <div class="m3-btn-group" role="group" aria-label="בחירת שנת לוח חגים">
-              <button type="button" class="m3-btn-group-item" data-action="step-holiday-year" data-delta="-1" title="שנה קודמת" aria-label="שנה קודמת">
-                <span class="icon">${ICONS.chevronRight}</span>
-              </button>
-              ${holidayYearChoices
-                .map(
-                  (y) =>
-                    `<button type="button" class="m3-btn-group-item tabular ${y === holidayGuideYear ? 'active' : ''}" data-action="set-holiday-year" data-year="${y}" id="btn-holiday-year-${y}">${y}</button>`,
-                )
-                .join('')}
-              <button type="button" class="m3-btn-group-item" data-action="step-holiday-year" data-delta="1" title="שנה הבאה" aria-label="שנה הבאה">
-                <span class="icon">${ICONS.chevronLeft}</span>
-              </button>
-            </div>
+          <div class="month-nav" role="group" aria-label="בחירת שנת לוח חגים">
+            <button type="button" class="icon-btn" data-action="step-holiday-year" data-delta="-1" title="שנה קודמת" aria-label="שנה קודמת">
+              <span class="icon">${ICONS.chevronRight}</span>
+            </button>
+            <span class="month-nav-label tabular">${holidayGuideYear}</span>
+            <button type="button" class="icon-btn" data-action="step-holiday-year" data-delta="1" title="שנה הבאה" aria-label="שנה הבאה">
+              <span class="icon">${ICONS.chevronLeft}</span>
+            </button>
           </div>
         </div>
 
@@ -167,14 +149,14 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
                 const exitPart = isRosh1
                   ? 'ממשיך ליום ב׳'
                   : `צאת חג <bdi class="ltr-inline">${holTimes.exitTime}</bdi>`;
-                metaLine = `ערב חג (${HEBREW_DAYS_FULL[h.eveDayOfWeek]} <bdi class="ltr-inline">${formatShortHebDate(h.eveDate)}</bdi>): כניסה <bdi class="ltr-inline">${eveTimes.entryTime}</bdi> · ${exitPart}`;
+                metaLine = `ערב חג (${HEBREW_DAYS_FULL[h.eveDayOfWeek]} <bdi class="ltr-inline">${formatShortHebDate(h.eveDate)}</bdi>): כניסה <bdi class="ltr-inline">${eveTimes.entryTime}</bdi>, ${exitPart}`;
               } else {
-                metaLine = `המשך רציף מיום א׳ · צאת חג <bdi class="ltr-inline">${holTimes.exitTime}</bdi>`;
+                metaLine = `המשך רציף מיום א׳, צאת חג <bdi class="ltr-inline">${holTimes.exitTime}</bdi>`;
               }
               return `
             <div class="holiday-year-item">
               <strong>${escapeHtml(h.name)}</strong>
-              <span>יום ${HEBREW_DAYS_FULL[h.dayOfWeek]} · <bdi class="ltr-inline">${formatShortHebDate(h.date)}.${holidayGuideYear}</bdi></span>
+              <span class="inline-meta"><span>יום ${HEBREW_DAYS_FULL[h.dayOfWeek]}</span><span><bdi class="ltr-inline">${formatShortHebDate(h.date)}.${holidayGuideYear}</bdi></span></span>
               <span class="holiday-eve-meta">${metaLine}</span>
             </div>`;
             })
@@ -203,8 +185,8 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
         <article class="law-card">
           <h3>מדרגות מס הכנסה וביטוח לאומי (2026–2027)</h3>
           <ul>
-            <li><strong>מס הכנסה (מוקפא ל-2027):</strong> 10% עד 7,010 ₪ · 14% עד 10,060 ₪ · <strong>20% עד 19,000 ₪</strong> · <strong>31% עד 25,100 ₪</strong> · 35% עד 46,690 ₪ · 47% עד 60,130 ₪ · 50% מעל.</li>
-            <li><strong>נקודת זיכוי:</strong> <strong>242 ₪/חודש</strong> (2.25 לגבר · 2.75 לאישה · +2 חייל משוחרר).</li>
+            <li><strong>מס הכנסה (מוקפא ל-2027):</strong> 10% עד 7,010 ₪, 14% עד 10,060 ₪, <strong>20% עד 19,000 ₪</strong>, <strong>31% עד 25,100 ₪</strong>, 35% עד 46,690 ₪, 47% עד 60,130 ₪, 50% מעל.</li>
+            <li><strong>נקודת זיכוי:</strong> <strong>242 ₪/חודש</strong> (2.25 לגבר, 2.75 לאישה, +2 חייל משוחרר).</li>
             <li><strong>ביטוח לאומי ובריאות:</strong> 4.27% עד <strong>7,703 ₪</strong>, ו-12.17% מעל עד תקרת <strong>51,910 ₪</strong>.</li>
           </ul>
         </article>
@@ -212,7 +194,7 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
         <article class="law-card">
           <h3>מנוחה שבועית, חגים וגמול מצטבר</h3>
           <ul>
-            <li><strong>מנוחה/חג:</strong> 150% בסיס · 2 שעות נוספות ראשונות = <strong>175%</strong> · מהשעה ה-3 = <strong>200%</strong>.</li>
+            <li><strong>מנוחה/חג:</strong> 150% בסיס, 2 שעות נוספות ראשונות <strong>175%</strong>, מהשעה ה-3 <strong>200%</strong>.</li>
             <li><strong>עובד שעתי כללי בחג:</strong> שיבוץ כפוי (לאחר 3 ח׳ ותק) מזכה ב-150% + 100% דמי חג = <strong>250%</strong>.</li>
             <li><strong>היתר כללי במשק:</strong> עד 12 ש׳ ביום, עד 16 ש"נ בשבוע ועד 58 ש׳ בשבוע הכולל לילה.</li>
           </ul>
@@ -221,9 +203,9 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
         <article class="law-card">
           <h3>שכר מינימום, הבראה, פנסיה והפסקות</h3>
           <ul>
-            <li><strong>מינימום כללי (04/2026):</strong> <strong>6,443.85 ₪</strong>/חודש · <strong>35.40 ₪</strong>/שעה (עדכון הבא: 04/2027).</li>
-            <li><strong>הבראה (פרטי, 08/2026):</strong> <strong>451.50 ₪/יום</strong> · <strong>נסיעות:</strong> עד <strong>22.60 ₪/יום</strong>.</li>
-            <li><strong>פנסיה כללית וקה"ש:</strong> 6% עובד (זיכוי 35% סעיף 45א עד 9,700 ₪) · 6.5% מעסיק · 6% פיצויים · תקרת קה"ש פטורה <strong>15,712 ₪</strong>.</li>
+            <li><strong>מינימום כללי (04/2026):</strong> <strong>6,443.85 ₪</strong> לחודש, <strong>35.40 ₪</strong> לשעה (עדכון הבא: 04/2027).</li>
+            <li><strong>הבראה ונסיעות (פרטי, 08/2026):</strong> הבראה <strong>451.50 ₪/יום</strong>, נסיעות עד <strong>22.60 ₪/יום</strong>.</li>
+            <li><strong>פנסיה כללית וקה"ש:</strong> 6% עובד (זיכוי 35% סעיף 45א עד 9,700 ₪), 6.5% מעסיק, 6% פיצויים, תקרת קה"ש פטורה <strong>15,712 ₪</strong>.</li>
             <li><strong>הפסקות:</strong> עבודת כפיים מעל 6 ש׳ (45 דק׳); שאינה כפיים — מעל 9 ש׳ (5 ימים) או 8 ש׳ (6 ימים).</li>
           </ul>
         </article>
@@ -233,8 +215,12 @@ export function renderLawGuideView({ settings, holidayGuideYear, lawSubTab, refY
 
   return `
     <div class="law-rates-banner">
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
-        <h2 style="margin:0">התעריפים שלך (<span class="nowrap">${rate.toFixed(2)} ₪/ש׳</span> · מינימום <span class="nowrap">${activeMinWage.hourly.toFixed(2)} ₪</span>)</h2>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px">
+        <div class="inline-meta tabular">
+          <h2 style="margin:0">התעריפים שלך</h2>
+          <span class="nowrap">${rate.toFixed(2)} ₪/ש׳</span>
+          <span class="nowrap" style="opacity:0.8">מינימום ${activeMinWage.hourly.toFixed(2)} ₪</span>
+        </div>
         <div class="m3-btn-group m3-btn-group-grid-3" role="tablist" aria-label="נושאי מדריך חוקי העבודה">
           <button type="button" role="tab" id="law-tab-security" aria-controls="law-tabpanel" aria-selected="${activeTab === 'security'}" class="m3-btn-group-item ${activeTab === 'security' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="security">ענף האבטחה</button>
           <button type="button" role="tab" id="law-tab-holidays" aria-controls="law-tabpanel" aria-selected="${activeTab === 'holidays'}" class="m3-btn-group-item ${activeTab === 'holidays' ? 'active' : ''}" data-action="set-law-subtab" data-subtab="holidays">לוח 9 החגים</button>
