@@ -119,10 +119,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
     <div class="modal-backdrop" data-action="close-modal-backdrop">
       <div class="modal-sheet modal-sheet-wide" role="dialog" aria-modal="true" aria-labelledby="bulk-modal-title">
         <div class="modal-header">
-          <div>
-            <h2 id="bulk-modal-title">הזנה מהירה למספר ימים</h2>
-            <div class="card-subtitle">בחר תבנית או סוג יום, סמן ימים בלוח ושמור את כולם בלחיצה אחת</div>
-          </div>
+          <h2 id="bulk-modal-title">הוספת משמרות למספר ימים</h2>
           <button type="button" class="icon-btn" data-action="close-modal" aria-label="סגור">
             <span class="icon">${ICONS.close}</span>
           </button>
@@ -133,8 +130,8 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
 
           <!-- Entry Type Selector -->
           <div class="field-group">
-            <span class="field-label">סוג רישום</span>
-            <div class="m3-btn-group m3-btn-group-grid-5" role="group" aria-label="סוג רישום להזנה מרובה">
+            <span class="field-label">סוג יום</span>
+            <div class="m3-btn-group m3-btn-group-grid-5" role="group" aria-label="סוג יום להזנה מרובה">
               ${Object.values(ENTRY_TYPES)
                 .map(
                   (et) => `
@@ -239,9 +236,9 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
               <strong>${escapeHtml(ENTRY_TYPE_MAP[entryType]?.label || entryType)}</strong>
               <span>${
                 entryType === 'sick'
-                  ? 'דמי מחלה לפי חוק: יום 1 (0%), ימים 2–3 (50%), יום 4 ואילך ברצף (100%). ימים עוקבים מחושבים אוטומטית!'
+                  ? 'דמי מחלה לפי חוק: יום 1 (0%), ימים 2–3 (50%), יום 4 ואילך ברצף (100%). ימים עוקבים מחושבים אוטומטית.'
                   : entryType === 'miluim'
-                    ? 'תגמול מילואים משולם דרך ביטוח לאומי. ימי המילואים יאריכו אוטומטית את חלון ה-24 חודשים למענק עבודה מועדפת!'
+                    ? 'תגמול מילואים משולם דרך ביטוח לאומי. ימי המילואים מאריכים אוטומטית את חלון ה-24 חודשים למענק עבודה מועדפת.'
                     : entryType === 'holiday_pay'
                       ? 'דמי חג בתשלום (100%) ללא עבודה בפועל. לעובד שעתי נדרש ותק 3 חודשים ועבודה בסמוך לחג.'
                       : 'יום חופשה שנתית בתשלום (100% שכר רגיל, ללא דמי נסיעות) — נספר גם במעקב יתרת החופשה השנתית.'
@@ -251,9 +248,8 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
           ${
             !isMiluim
               ? `<div class="field-group">
-                  <label class="field-label" for="bulk-paid-hours">שעות משולמות ליום (תקן יום עבודה)</label>
+                  <label class="field-label" for="bulk-paid-hours">שעות משולמות ליום</label>
                   <input id="bulk-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" value="${escapeHtml(bulk.paidHours ?? getDefaultLeaveDayHours(s))}" data-bulk-field="paidHours" />
-                  <span class="field-hint">ברירת מחדל לפי מתכונת שבוע העבודה שלך: ${getDefaultLeaveDayHours(s)} שעות ליום.</span>
                 </div>`
               : ''
           }
@@ -268,11 +264,11 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
           <!-- Multi-Date Picker Mini Calendar -->
           <div class="field-group">
             <div class="bulk-cal-header">
-              <div class="bulk-cal-nav">
+              <div class="month-nav" role="group" aria-label="בחירת חודש">
                 <button type="button" class="icon-btn" data-action="bulk-prev-month" aria-label="חודש קודם">
                   <span class="icon">${ICONS.chevronRight}</span>
                 </button>
-                <strong class="tabular">${HEBREW_MONTHS[month - 1]} ${year}</strong>
+                <span class="month-nav-label tabular">${HEBREW_MONTHS[month - 1]} ${year}</span>
                 <button type="button" class="icon-btn" data-action="bulk-next-month" aria-label="חודש הבא">
                   <span class="icon">${ICONS.chevronLeft}</span>
                 </button>
@@ -307,7 +303,6 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
                 })
                 .join('')}
             </div>
-            <span class="field-hint">נקודה קטנה מסמנת יום שכבר קיימת בו משמרת (ניתן להוסיף גם משמרת מפוצלת).</span>
           </div>
 
           ${
@@ -342,7 +337,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
                       ? 'סמן תאריך אחד או יותר בלוח למעלה'
                       : isMiluim
                         ? `${selectedCount} ימי מילואים נבחרו (+${selectedCount} ימים הארכת חלון מועדפת)`
-                        : `${selectedCount} ימים נבחרו · כ-${totalEstHours.toFixed(1)} שעות`
+                        : `${selectedCount} ימים נבחרו (${totalEstHours.toFixed(1)} שעות)`
                   }
                 </div>
               </div>
@@ -354,7 +349,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
             <button type="button" class="m3-btn m3-btn-outlined" data-action="close-modal">ביטול</button>
             <button type="submit" class="m3-btn m3-btn-filled" id="btn-save-bulk" ${selectedCount === 0 || bulk.saving ? 'disabled' : ''}>
               <span class="icon">${ICONS.check}</span>
-              <span>${bulk.saving ? 'שומר...' : `שמור ${selectedCount > 0 ? selectedCount : ''} רישומים`}</span>
+              <span>${bulk.saving ? 'שומר...' : `שמור ${selectedCount > 0 ? selectedCount : ''} משמרות`}</span>
             </button>
           </div>
         </form>
