@@ -601,7 +601,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                       type="number"
                       step="any"
                       inputmode="decimal"
-                      class="m3-input audit-input tabular"
+                      class="m3-input audit-input tabular" dir="ltr"
                       placeholder="${r.unit === 'hours' ? 'שעות' : '₪'}"
                       aria-label="${escapeHtml(r.label)} בתלוש המעסיק"
                       value="${escapeHtml(rawVal)}"
