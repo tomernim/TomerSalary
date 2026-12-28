@@ -41,7 +41,7 @@ import {
 } from './lib/israeliZmanim.js';
 import { ISRAEL_TAX_2026 } from './lib/israeliNetSalary.js';
 import { calculatePreferredWorkProgress } from './lib/preferredWorkGrant.js';
-import { ICONS, M3_SHAPES } from './lib/icons.js';
+import { ICONS } from './lib/icons.js';
 import { renderCalendarGridView } from './views/calendarGridView.js';
 import { getBuiltInShiftTemplates, renderBulkShiftModal } from './views/bulkShiftModal.js';
 import {
@@ -68,6 +68,7 @@ import {
 const CLOCK_STORAGE_KEY = 'sachar_live_clock_start_v1';
 const AUDIT_STORAGE_KEY = 'sachar_payslip_audit_v1';
 const THEME_CACHE_KEY = 'sachar_theme_cache_v1';
+const SHIFT_LIST_PAGE_SIZE = 15;
 
 const PALETTES = [
   { id: 'mediterranean', name: 'ים-תיכון', colors: ['#006B5E', '#8CF5E1', '#B34B24'], themeLight: '#006B5E', themeDark: '#0D1514' },
@@ -156,6 +157,7 @@ const state = {
   shiftSearch: '',
   shiftSort: 'desc', // 'desc' (newest first) | 'asc' (oldest first)
   showAllInsights: false,
+  visibleShiftsCount: SHIFT_LIST_PAGE_SIZE,
   viewYear: initToday.year,
   viewMonth: initToday.month, // 1..12
   holidayGuideYear: initToday.year,
@@ -173,6 +175,7 @@ const state = {
   pendingLocalImport: null, // array of unsynced local shifts when logged into cloud
   localImportDismissed: false,
   modal: null,
+  confirmClearConfig: false,
   authError: '',
   authMessage: '',
   authBusy: false,
@@ -244,6 +247,135 @@ function ensureLazyTab(tab, forceRetry = false) {
       lazyInFlight[tab] = false;
       if (state.tab === tab) render();
     });
+}
+
+let lastSyncedQuery = null;
+
+function parseYearMonthParam(raw) {
+  const m = String(raw || '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (year < 2020 || year > 2050 || month < 1 || month > 12) return null;
+  return { year, month };
+}
+
+function readStateFromUrl() {
+  if (typeof window === 'undefined' || !window.location) return;
+  const params = new URLSearchParams(window.location.search);
+
+  const tab = params.get('tab');
+  if (['dashboard', 'annual', 'preferred', 'settings', 'law'].includes(tab)) {
+    state.tab = tab;
+  }
+
+  const ym = parseYearMonthParam(params.get('month'));
+  if (ym) {
+    state.viewYear = ym.year;
+    state.viewMonth = ym.month;
+  }
+
+  const view = params.get('view');
+  if (view === 'list' || view === 'calendar') {
+    state.dashboardViewMode = view;
+  }
+
+  const filter = params.get('filter');
+  if (['all', 'overtime', 'night', 'rest', 'leave'].includes(filter)) {
+    state.filter = filter;
+  }
+
+  const q = params.get('q');
+  if (typeof q === 'string' && q.length <= 200) {
+    state.shiftSearch = q;
+  }
+
+  const sort = params.get('sort');
+  if (sort === 'asc' || sort === 'desc') {
+    state.shiftSort = sort;
+  }
+
+  const mode = params.get('mode');
+  if (mode === 'gross' || mode === 'net') {
+    state.heroMode = mode;
+  }
+
+  const analytics = params.get('analytics');
+  if (['payslip', 'tiers', 'weeks'].includes(analytics)) {
+    state.analyticsTab = analytics;
+  }
+
+  const annualSub = params.get('annualSub');
+  if (annualSub === 'summary' || annualSub === 'audit') {
+    state.annualSubTab = annualSub;
+  }
+
+  const annualYear = Number(params.get('annualYear'));
+  if (Number.isInteger(annualYear) && annualYear >= 2020 && annualYear <= 2050) {
+    state.annualYear = annualYear;
+  }
+
+  const auditYm = parseYearMonthParam(params.get('auditMonth'));
+  if (auditYm) {
+    state.auditYear = auditYm.year;
+    state.auditMonth = auditYm.month;
+  }
+
+  const lawSub = params.get('lawSub');
+  if (['security', 'holidays', 'general'].includes(lawSub)) {
+    state.lawSubTab = lawSub;
+  }
+
+  const holidayYear = Number(params.get('holidayYear'));
+  if (Number.isInteger(holidayYear) && holidayYear >= 2020 && holidayYear <= 2050) {
+    state.holidayGuideYear = holidayYear;
+  }
+
+  ensureLazyTab(state.tab);
+}
+
+function syncStateToUrl() {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  const params = new URLSearchParams();
+  const today = getTodayParts();
+
+  if (state.tab !== 'dashboard') params.set('tab', state.tab);
+
+  const currentMonthKey = getMonthKey(today.year, today.month);
+  const viewMonthKey = getMonthKey(state.viewYear, state.viewMonth);
+  if (viewMonthKey !== currentMonthKey) params.set('month', viewMonthKey);
+
+  if (state.dashboardViewMode !== 'list') params.set('view', state.dashboardViewMode);
+  if (state.filter !== 'all') params.set('filter', state.filter);
+  if (state.shiftSearch.trim()) params.set('q', state.shiftSearch.trim());
+  if (state.shiftSort !== 'desc') params.set('sort', state.shiftSort);
+  if (state.heroMode !== 'gross') params.set('mode', state.heroMode);
+  if (state.analyticsTab !== 'payslip') params.set('analytics', state.analyticsTab);
+
+  if (state.tab === 'annual') {
+    if (state.annualSubTab !== 'summary') params.set('annualSub', state.annualSubTab);
+    if (state.annualSubTab === 'summary' && state.annualYear !== today.year) {
+      params.set('annualYear', String(state.annualYear));
+    }
+    if (state.annualSubTab === 'audit') {
+      const auditMonthKey = getMonthKey(state.auditYear, state.auditMonth);
+      if (auditMonthKey !== currentMonthKey) params.set('auditMonth', auditMonthKey);
+    }
+  } else if (state.tab === 'law') {
+    if (state.lawSubTab) params.set('lawSub', state.lawSubTab);
+    if (state.lawSubTab === 'holidays' && state.holidayGuideYear !== today.year) {
+      params.set('holidayYear', String(state.holidayGuideYear));
+    }
+  }
+
+  const nextQuery = params.toString();
+  if (nextQuery === lastSyncedQuery) return;
+  lastSyncedQuery = nextQuery;
+
+  const basePath = window.location.pathname;
+  const hash = window.location.hash || '';
+  const nextUrl = nextQuery ? `${basePath}?${nextQuery}${hash}` : `${basePath}${hash}`;
+  window.history.replaceState(null, '', nextUrl);
 }
 
 // Lightweight memoization caches so UI toggles never recompute shifts unnecessarily
@@ -475,7 +607,7 @@ function filterShiftList(calculatedShifts) {
  */
 function parseFirebaseConfigInput(rawText) {
   const text = String(rawText || '').trim();
-  if (!text) throw new Error('יש להדביק את אובייקט ההגדרות של Firebase.');
+  if (!text) throw new Error('יש להדביק את פרטי החיבור לסנכרון הענן.');
 
   try {
     const parsed = JSON.parse(text);
@@ -493,7 +625,7 @@ function parseFirebaseConfigInput(rawText) {
   }
 
   if (!result.apiKey || !result.projectId || !result.appId) {
-    throw new Error('לא הצלחנו לזהות apiKey, projectId ו-appId. הדבק את אובייקט firebaseConfig מ-Firebase Console.');
+    throw new Error('לא הצלחנו לזהות apiKey, projectId ו-appId. הדבק את פרטי החיבור המלאים.');
   }
   return result;
 }
@@ -524,6 +656,7 @@ function queueSettingInputChange(key, value) {
   const clampedPatch = clampSettingsPatch({ [key]: value });
   state.settings = { ...state.settings, ...clampedPatch };
   applyThemeAttributes();
+  syncStateToUrl();
 
   if (state.user) {
     pendingSettingsPatch = { ...pendingSettingsPatch, ...clampedPatch };
@@ -538,6 +671,7 @@ async function persistSettings(patch) {
   const clamped = clampSettingsPatch(patch);
   state.settings = { ...state.settings, ...clamped };
   applyThemeAttributes();
+  syncStateToUrl();
 
   if (state.user) {
     // Cancel overlapping debounced keys so direct click wins
@@ -667,7 +801,7 @@ async function saveShift(shiftObj) {
       showToast(
         outcome.queuedOffline
           ? 'המשמרת נשמרה מקומית ותסונכרן אוטומטית עם חזרת החיבור'
-          : 'המשמרת נשמרה וסונכרנה ל-Firebase',
+          : 'המשמרת נשמרה וסונכרנה לענן',
       );
     } else {
       const idx = state.shifts.findIndex((s) => s.id === shift.id);
@@ -746,13 +880,13 @@ async function saveBulkShifts(bulk) {
       const outcome = await raceWithOfflineGrace(batchUpsertCloudShifts(state.user.uid, toSave), 4000);
       showToast(
         outcome.queuedOffline
-          ? `נשמרו ${toSave.length} רישומים מקומית ויסונכרנו בחזרת החיבור`
-          : `נשמרו וסונכרנו ${toSave.length} רישומים לענן`,
+          ? `נשמרו ${toSave.length} משמרות מקומית ויסונכרנו בחזרת החיבור`
+          : `נשמרו וסונכרנו ${toSave.length} משמרות לענן`,
       );
     } else {
       state.shifts = [...state.shifts, ...toSave];
       localStore.saveShifts(state.shifts);
-      showToast(`נשמרו ${toSave.length} רישומים בהצלחה`);
+      showToast(`נשמרו ${toSave.length} משמרות בהצלחה`);
     }
 
     const firstParsed = parseDateYMD(dates[0]);
@@ -875,7 +1009,7 @@ async function importPendingLocalShiftsToCloud() {
     localStore.clearLocalShifts();
     state.pendingLocalImport = null;
     state.localImportDismissed = true;
-    showToast(`יובאו ${toImport.length} משמרות מקומיות לחשבון הענן בהצלחה!`);
+    showToast(`יובאו ${toImport.length} משמרות מקומיות לחשבון הענן`);
     render();
   } catch (err) {
     showToast(translateFirebaseError(err));
@@ -920,7 +1054,7 @@ async function saveCustomTemplateFromData(tplData) {
       state.customTemplates = [...existing, cleanTpl];
       localStore.saveTemplates(state.customTemplates);
     }
-    showToast(`התבנית "${cleanTpl.name}" נשמרה!`);
+    showToast(`התבנית "${cleanTpl.name}" נשמרה`);
     render();
     return true;
   } catch (err) {
@@ -995,8 +1129,8 @@ function handleJsonBackupFileSelected(file) {
       const validTemplates = sanitizeCustomTemplates(rawTemplates);
 
       openConfirmModal({
-        title: 'שחזור מגיבוי JSON',
-        message: `נמצאו ${validShifts.length} משמרות תקינות${validTemplates.length > 0 ? `, ${validTemplates.length} תבניות` : ''}${validSettings ? ' והגדרות מלאות' : ''}. השחזור יוסיף/יעדכן את הנתונים בחשבון שלך.`,
+        title: 'שחזור מקובץ גיבוי',
+        message: `נמצאו ${validShifts.length} משמרות תקינות${validTemplates.length > 0 ? `, ${validTemplates.length} תבניות` : ''}${validSettings ? ' והגדרות מלאות' : ''}. השחזור יוסיף או יעדכן את הנתונים בחשבון שלך.`,
         confirmLabel: `שחזר ${validShifts.length} משמרות`,
         tone: 'primary',
         onConfirm: async () => {
@@ -1023,12 +1157,12 @@ function handleJsonBackupFileSelected(file) {
               localStore.saveTemplates(state.customTemplates);
             }
           }
-          showToast(`שוחזרו ${validShifts.length} משמרות בהצלחה!`);
+          showToast(`שוחזרו ${validShifts.length} משמרות`);
           render();
         },
       });
     } catch {
-      showToast('לא ניתן לקרוא את קובץ ה-JSON. ודא שזהו קובץ גיבוי תקין.');
+      showToast('לא ניתן לקרוא את קובץ הגיבוי. ודא שזהו קובץ תקין.');
     }
   };
   reader.readAsText(file);
@@ -1090,6 +1224,7 @@ function bindFirebaseAuth() {
       state.customTemplates = [];
       state.settings = { ...DEFAULT_SETTINGS };
       applyThemeAttributes();
+  syncStateToUrl();
 
       unsubCloud = subscribeCloudData(user.uid, {
         onSettings: (cloudSettings, meta) => {
@@ -1099,6 +1234,7 @@ function bindFirebaseAuth() {
             : { ...DEFAULT_SETTINGS };
           state.settings = nextSettings;
           applyThemeAttributes();
+  syncStateToUrl();
 
           // Avoid tearing down DOM focus while the user is actively typing in a setting input
           const active = document.activeElement;
@@ -1168,6 +1304,7 @@ function loadLocalState() {
   state.shifts = localStore.loadShifts();
   state.customTemplates = sanitizeCustomTemplates(localStore.loadTemplates());
   applyThemeAttributes();
+  syncStateToUrl();
 }
 
 /* ==========================================================================
@@ -1196,7 +1333,7 @@ function startLiveClock() {
     // ignore storage quota errors
   }
   ensureClockTicker();
-  showToast('שעון הנוכחות הופעל — עבודה נעימה!');
+  showToast('שעון הנוכחות הופעל');
   render();
 }
 
@@ -1331,7 +1468,7 @@ function exportMonthCSV() {
   }
   const travelRowLabel =
     payroll.totals.shuttleDaysCount > 0
-      ? `דמי נסיעות (${payroll.totals.travelDaysWorked} ימי נסיעות · ${payroll.totals.shuttleDaysCount} בהסעה)`
+      ? `דמי נסיעות (${payroll.totals.travelDaysWorked} ימי נסיעות, ${payroll.totals.shuttleDaysCount} בהסעה)`
       : 'דמי נסיעות';
   rows.push([travelRowLabel, payroll.totals.travelPay.toFixed(2)]);
   if (payroll.totals.havraaPay > 0) {
@@ -1352,7 +1489,7 @@ function exportMonthCSV() {
   }
 
   downloadCsvFile(rows, `sachar-${getMonthKey(state.viewYear, state.viewMonth)}.csv`);
-  showToast('קובץ ה-CSV יוצא בהצלחה (כולל נטו, הבראה והיעדרויות)');
+  showToast('קובץ האקסל יוצא בהצלחה');
 }
 
 function exportForm1520CSV() {
@@ -1387,7 +1524,7 @@ function exportForm1520CSV() {
   ]);
 
   downloadCsvFile(rows, `form-1520-preferred-work-${getLocalTodayYMD()}.csv`);
-  showToast('דוח בל/1520 יוצא לקובץ CSV בהצלחה');
+  showToast('דוח בל/1520 יוצא לקובץ אקסל');
 }
 
 /* ==========================================================================
@@ -1403,6 +1540,7 @@ function rememberFocusBeforeModal() {
 function closeModal() {
   const toFocus = state.lastFocusedEl;
   state.modal = null;
+  state.confirmClearConfig = false;
   state.lastFocusedEl = null;
   render();
   if (toFocus && document.contains(toFocus)) {
@@ -1513,6 +1651,7 @@ function openAuthModal(mode = null) {
   state.authError = '';
   state.authMessage = '';
   state.authDraftConfig = '';
+  state.confirmClearConfig = false;
   const initialMode = mode || (state.firebaseReady ? 'login' : 'config');
   state.modal = { type: 'auth', mode: initialMode };
   render();
@@ -1534,14 +1673,9 @@ function renderNavigationRail() {
   return `
     <a href="#main-content" class="skip-link">דלג לתוכן הראשי</a>
     <aside class="nav-rail" aria-label="ניווט ראשי">
-      <div class="brand-badge" title="שכר+ | Material 3 Expressive">
-        <span class="shape-bg">${M3_SHAPES.softBurst}</span>
+      <div class="brand-badge" title="שכר+">
         <span class="brand-letter">₪+</span>
       </div>
-
-      <button type="button" class="rail-fab" data-action="open-add-shift" title="הוסף משמרת חדשה" aria-label="הוסף משמרת חדשה">
-        <span class="icon icon-lg">${ICONS.add}</span>
-      </button>
 
       <nav class="rail-items">
         ${navItems
@@ -1554,12 +1688,6 @@ function renderNavigationRail() {
           )
           .join('')}
       </nav>
-
-      <div class="rail-footer">
-        <button type="button" class="icon-btn" data-action="toggle-theme" title="החלף מצב בהיר / כהה" aria-label="החלף מצב תצוגה">
-          <span class="icon">${state.settings.colorScheme === 'dark' ? ICONS.sun : ICONS.moon}</span>
-        </button>
-      </div>
     </aside>
 
     <nav class="mobile-nav" aria-label="ניווט מובייל">
@@ -1577,38 +1705,20 @@ function renderNavigationRail() {
 }
 
 function renderTopBar() {
-  const isSecurity = normalizeSettings(state.settings).employmentSector === 'security';
   const titles = {
-    dashboard: {
-      title: 'שכר+',
-      sub: isSecurity
-        ? 'ענף השמירה והאבטחה (2026–2027) · ברוטו, נטו ו-9 חגים'
-        : 'מעקב שעות, ברוטו ונטו לפי חוקי העבודה בישראל (2026–2027)',
-    },
-    annual: {
-      title: 'שנתי (106) ובדיקת תלוש',
-      sub: 'אומדן החזר מס שנתי, יתרת חופשה והשוואה מול תלוש המעסיק',
-    },
-    preferred: {
-      title: 'מענק עבודה מועדפת (2026)',
-      sub: '150 ימים ו-6 חודשים מלאים · עד 11,461 ₪',
-    },
-    settings: {
-      title: 'הגדרות',
-      sub: 'ענף, שכר בסיס, מסים, פנסיה, גיבוי ועיצוב',
-    },
-    law: {
-      title: 'חוקי עבודה ומסים (2026–2027)',
-      sub: 'טבלאות שכר באבטחה, לוח 9 חגים ומדרגות מס',
-    },
+    dashboard: 'משמרות',
+    annual: 'שנתי ותלוש',
+    preferred: 'מענק עבודה מועדפת',
+    settings: 'הגדרות',
+    law: 'חוקי עבודה',
   };
-  const info = titles[state.tab] || titles.dashboard;
+  const title = titles[state.tab] || titles.dashboard;
 
   let authChipHtml;
   if (state.authLoading) {
     authChipHtml = `
       <button type="button" class="auth-chip" data-action="open-auth" id="btn-auth-status" disabled>
-        <span class="auth-avatar"><span class="icon">${ICONS.firebase}</span></span>
+        <span class="auth-avatar"><span class="icon">${ICONS.cloud}</span></span>
         <span class="auth-chip-text">
           <span class="auth-chip-name">מתחבר...</span>
           <span class="auth-chip-status"><span class="status-dot local"></span>בודק סנכרון ענן</span>
@@ -1641,9 +1751,9 @@ function renderTopBar() {
   } else {
     authChipHtml = `
       <button type="button" class="auth-chip" data-action="open-auth" id="btn-auth-status">
-        <span class="auth-avatar"><span class="icon">${ICONS.firebase}</span></span>
+        <span class="auth-avatar ${state.firebaseReady ? 'is-google' : ''}"><span class="icon">${state.firebaseReady ? ICONS.google : ICONS.cloud}</span></span>
         <span class="auth-chip-text">
-          <span class="auth-chip-name">${state.firebaseReady ? 'התחבר עם Google' : 'חבר Firebase'}</span>
+          <span class="auth-chip-name">${state.firebaseReady ? 'התחבר עם Google' : 'הגדר סנכרון ענן'}</span>
           <span class="auth-chip-status"><span class="status-dot local"></span>${state.isOffline ? 'לא מקוון' : 'מצב מקומי'}</span>
         </span>
       </button>
@@ -1653,19 +1763,10 @@ function renderTopBar() {
   return `
     <header class="top-bar">
       <div class="top-bar-title">
-        <div>
-          <h1>${info.title}</h1>
-          <div class="top-bar-subtitle">${info.sub}</div>
-        </div>
+        <h1>${title}</h1>
       </div>
 
       <div class="top-bar-actions">
-        <button type="button" class="icon-btn icon-btn-tonal" data-action="cycle-palette" title="החלף פלטת צבעים" aria-label="החלף פלטת צבעים">
-          <span class="icon">${ICONS.palette}</span>
-        </button>
-        <button type="button" class="icon-btn icon-btn-tonal" data-action="toggle-theme" title="מצב בהיר / כהה" aria-label="מצב בהיר או כהה">
-          <span class="icon">${state.settings.colorScheme === 'dark' ? ICONS.sun : ICONS.moon}</span>
-        </button>
         ${authChipHtml}
       </div>
     </header>
@@ -1679,7 +1780,7 @@ function renderSystemStatusBanners() {
       <div class="insight-banner info" role="status">
         <span class="icon">${ICONS.cloudOff}</span>
         <div>
-          <strong>מצב לא מקוון (Offline)</strong>
+          <strong>מצב לא מקוון</strong>
           <span>האפליקציה ממשיכה לעבוד במלואה. כל שינוי נשמר אוטומטית ויסונכרן לענן ברגע שהחיבור יחזור.</span>
         </div>
       </div>
@@ -1709,7 +1810,7 @@ function renderSystemStatusBanners() {
           <span>האם לייבא אותן לחשבון הענן שלך כדי שיהיו זמינות בכל המכשירים?</span>
         </div>
         <div class="chip-row" style="align-items:center">
-          <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="import-local-to-cloud">ייבא לענן</button>
+          <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="import-local-to-cloud">ייבא לענן</button>
           <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="dismiss-local-import">התעלם</button>
         </div>
       </div>
@@ -1723,9 +1824,11 @@ function renderPreferredMiniStrip(pw) {
     <button type="button" class="pw-mini-strip" data-action="set-tab" data-tab="preferred" id="pw-dashboard-card" aria-label="פתח מד התקדמות למענק עבודה מועדפת">
       <div class="pw-mini-strip-left">
         <span class="pw-mini-strip-icon"><span class="icon">${ICONS.award}</span></span>
-        <div class="pw-mini-strip-meta tabular">
+        <div class="pw-mini-strip-meta inline-meta tabular">
           <strong>מענק עבודה מועדפת</strong>
-          <span>${pw.totalCreditedDays}/${pw.targetDays} ימים · ${pw.totalFullMonths.toFixed(1)}/${pw.targetMonths} ח׳ · ${formatCurrencyILS(pw.estimatedFullGrant)}</span>
+          <span>${pw.totalCreditedDays}/${pw.targetDays} ימים</span>
+          <span>${pw.totalFullMonths.toFixed(1)}/${pw.targetMonths} ח׳</span>
+          <span>${formatCurrencyILS(pw.estimatedFullGrant)}</span>
         </div>
       </div>
       <div class="pw-mini-strip-right">
@@ -1733,39 +1836,64 @@ function renderPreferredMiniStrip(pw) {
           <div class="pw-bar-fill" style="width:${pw.overallProgressPct}%"></div>
         </div>
         <span class="pw-mini-strip-pct tabular">${Math.round(pw.overallProgressPct)}%</span>
+        <span class="row-cue icon" aria-hidden="true">${ICONS.chevronLeft}</span>
       </div>
     </button>
   `;
 }
 
+function renderDashboardSkeleton() {
+  return `
+    <section class="summary-strip summary-skeleton" aria-label="טוען נתוני שכר" aria-busy="true">
+      <div class="skeleton-bar" style="width:170px;height:38px"></div>
+      <div class="skeleton-bar" style="width:210px;height:38px"></div>
+      <div class="skeleton-bar" style="width:120px;height:30px"></div>
+      <div class="skeleton-bar" style="width:130px;height:38px"></div>
+    </section>
+
+    <section aria-label="טוען משמרות" aria-busy="true">
+      <div class="shifts-header">
+        <div class="skeleton-bar" style="width:140px;height:28px"></div>
+        <div class="skeleton-bar" style="width:220px;height:38px"></div>
+      </div>
+      <div class="shifts-list">
+        ${Array.from({ length: 4 })
+          .map(
+            () => `
+          <div class="shift-card shift-card-skeleton">
+            <div class="skeleton-bar" style="width:52px;height:52px;border-radius:16px"></div>
+            <div style="display:flex;flex-direction:column;gap:8px;flex:1">
+              <div class="skeleton-bar" style="width:45%;height:18px"></div>
+              <div class="skeleton-bar" style="width:30%;height:14px"></div>
+            </div>
+            <div class="skeleton-bar" style="width:84px;height:24px"></div>
+          </div>`,
+          )
+          .join('')}
+      </div>
+    </section>
+  `;
+}
+
 function renderDashboardView() {
+  const isSyncingCloud = !state.cloudError && (state.authLoading || (Boolean(state.user) && !state.cloudSynced));
+  if (isSyncingCloud && state.shifts.length === 0) {
+    return renderDashboardSkeleton();
+  }
+
   const payroll = getFilteredPayroll();
   const s = payroll.settings;
   const isSecurity = s.employmentSector === 'security';
-  const ww = payroll.workweekConfig;
   const t = payroll.totals;
-  const b = t.buckets;
   const net = payroll.netEstimate;
-  const totalMin = Math.max(1, t.totalNetMinutes);
   const today = getTodayParts();
   const isCurrentMonth = state.viewYear === today.year && state.viewMonth === today.month;
 
-  const tierSegments = [
-    { key: 'regular100', label: 'רגילות 100%', min: b.regular100.minutes, color: 'var(--md-tier-100)' },
-    { key: 'ot125', label: 'נוספות 125%', min: b.ot125.minutes, color: 'var(--md-tier-125)' },
-    { key: 'ot150', label: 'נוספות 150%', min: b.ot150.minutes, color: 'var(--md-tier-150)' },
-    { key: 'rest150', label: 'שבת/חג 150%', min: b.rest150.minutes, color: 'var(--md-tier-rest)' },
-    {
-      key: 'restOt',
-      label: 'שבת/חג 175%-200%',
-      min: b.rest175.minutes + b.rest200.minutes,
-      color: 'var(--md-tier-rest-ot)',
-    },
-  ].filter((seg) => seg.min > 0);
-
   const filteredShifts = filterShiftList(payroll.shifts);
+  const visibleShifts = filteredShifts.slice(0, state.visibleShiftsCount);
+  const remainingShiftsCount = filteredShifts.length - visibleShifts.length;
+  const hasShiftsInMonth = payroll.shifts.length > 0;
   const isNetView = state.heroMode === 'net';
-  const isSyncingCloud = !state.cloudError && (state.authLoading || (Boolean(state.user) && !state.cloudSynced));
   const leaveCount = payroll.shifts.filter((sh) => (sh.entryType || 'work') !== 'work').length;
   const elapsedHours = state.liveClockStart ? (Date.now() - state.liveClockStart) / 3600000 : 0;
 
@@ -1779,158 +1907,61 @@ function renderDashboardView() {
   const visibleInsights = state.showAllInsights ? sortedInsights : sortedInsights.slice(0, 2);
   const hiddenInsightsCount = sortedInsights.length - visibleInsights.length;
 
-  const animateHero = state.lastRenderedTab !== 'dashboard';
-
   return `
-    <!-- Hero Grid -->
-    <section class="hero-grid" aria-label="סיכום שכר חודשי">
-      <div class="hero-card ${animateHero ? 'animate-enter' : ''}">
-        <div class="hero-shape-decor">${M3_SHAPES.softBurst}</div>
-
-        <div class="hero-header-row">
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-            <div class="month-nav" role="group" aria-label="בחירת חודש">
-              <button type="button" class="icon-btn" data-action="prev-month" title="חודש קודם" aria-label="חודש קודם">
-                <span class="icon">${ICONS.chevronRight}</span>
-              </button>
-              <span class="month-nav-label">${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}</span>
-              <button type="button" class="icon-btn" data-action="next-month" title="חודש הבא" aria-label="חודש הבא">
-                <span class="icon">${ICONS.chevronLeft}</span>
-              </button>
-            </div>
-            ${
-              !isCurrentMonth
-                ? `<button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="jump-today" title="חזור לחודש הנוכחי">
-                     <span class="icon" style="width:15px;height:15px">${ICONS.today}</span>
-                     <span>החודש</span>
-                   </button>`
-                : ''
-            }
-          </div>
-
-          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
-            <div class="m3-btn-group" role="group" aria-label="תצוגת ברוטו או נטו">
-              <button type="button" class="m3-btn-group-item ${!isNetView ? 'active' : ''}" aria-pressed="${!isNetView}" data-action="set-hero-mode" data-mode="gross" id="btn-hero-gross">ברוטו</button>
-              <button type="button" class="m3-btn-group-item ${isNetView ? 'active' : ''}" aria-pressed="${isNetView}" data-action="set-hero-mode" data-mode="net" id="btn-hero-net">נטו משוער</button>
-            </div>
-            <button type="button" class="wage-pill tabular" data-action="set-tab" data-tab="settings" title="ערוך ענף ושכר בסיס">
-              <span class="nowrap">${payroll.baseHourlyRate.toFixed(2)} ₪/ש׳${isSecurity ? ' · אבטחה' : ''}</span>
-              <span class="icon" style="width:15px;height:15px">${ICONS.edit}</span>
-            </button>
-          </div>
+    <!-- Compact One-Line Monthly Summary Bar -->
+    <section class="summary-strip" aria-label="סיכום שכר חודשי">
+      <div class="summary-period">
+        <div class="month-nav" role="group" aria-label="בחירת חודש">
+          <button type="button" class="icon-btn" data-action="prev-month" title="חודש קודם" aria-label="חודש קודם">
+            <span class="icon">${ICONS.chevronRight}</span>
+          </button>
+          <span class="month-nav-label">${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}</span>
+          <button type="button" class="icon-btn" data-action="next-month" title="חודש הבא" aria-label="חודש הבא">
+            <span class="icon">${ICONS.chevronLeft}</span>
+          </button>
         </div>
+        ${
+          !isCurrentMonth
+            ? `<button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="jump-today" title="חזור לחודש הנוכחי">
+                 <span class="icon" style="width:15px;height:15px">${ICONS.today}</span>
+                 <span>החודש</span>
+               </button>`
+            : ''
+        }
+      </div>
 
-        <div class="hero-salary-block">
-          <div class="hero-eyebrow">
-            ${isNetView ? 'שכר נטו משוער בבנק (אחרי מס, ביטוח לאומי ופנסיה)' : 'שכר ברוטו משוער לחודש'}
-          </div>
-          <div class="hero-amount tabular" id="hero-total-pay">${formatCurrencyILS(isNetView ? net.netSalary : t.grandTotalPay)}</div>
-          <div class="hero-subline tabular">
-            ${
-              isNetView
-                ? `<span>ברוטו: <strong>${formatCurrencyILS(t.grandTotalPay)}</strong></span>
-                   <span>ניכויים: ${formatCurrencyILS(net.totalDeductions)} (${net.effectiveDeductionPct}%)</span>`
-                : `<span>נטו בבנק: <strong>${formatCurrencyILS(net.netSalary)}</strong></span>
-                   <span>עבודה: ${formatCurrencyILS(t.workPay)}</span>
-                   ${t.globalOvertimePay > 0 ? `<span>ש"נ גלובלי: ${formatCurrencyILS(t.globalOvertimePay)}</span>` : ''}
-                   ${
-                     t.travelPay > 0
-                       ? `<span>נסיעות: ${formatCurrencyILS(t.travelPay)}${t.shuttleDaysCount > 0 ? ` (${t.travelDaysWorked} ימ׳)` : ''}</span>`
-                       : t.shuttleDaysCount > 0
-                         ? `<span>הסעת חברה (${t.shuttleDaysCount} ימ׳ · 0 ₪ נסיעות)</span>`
-                         : ''
-                   }
-                   ${t.havraaPay > 0 ? `<span>הבראה: ${formatCurrencyILS(t.havraaPay)}</span>` : ''}`
-            }
-          </div>
-        </div>
-
-        <div class="tier-bar-wrap">
-          <div class="tier-bar" role="img" aria-label="התפלגות מדרגות שכר">
-            ${
-              tierSegments.length
-                ? tierSegments
-                    .map(
-                      (seg) =>
-                        `<div class="tier-segment" style="width:${((seg.min / totalMin) * 100).toFixed(2)}%;background:${seg.color}" title="${seg.label}: ${formatMinutesToHM(seg.min)} ש׳"></div>`,
-                    )
-                    .join('')
-                : '<div class="tier-segment" style="width:100%;background:var(--md-outline-variant);opacity:0.4"></div>'
-            }
-          </div>
-          ${
-            tierSegments.length
-              ? `<div class="tier-legend tabular">
-                  ${tierSegments
-                    .map(
-                      (seg) => `
-                    <span class="legend-item">
-                      <span class="legend-swatch" style="background:${seg.color}"></span>
-                      <span>${seg.label} (${formatMinutesToHM(seg.min)})</span>
-                    </span>`,
-                    )
-                    .join('')}
-                </div>`
-              : ''
-          }
+      <div class="summary-pay-group">
+        <div class="summary-amount tabular" id="hero-total-pay">${formatCurrencyILS(isNetView ? net.netSalary : t.grandTotalPay)}</div>
+        <div class="m3-btn-group" role="group" aria-label="תצוגת ברוטו או נטו">
+          <button type="button" class="m3-btn-group-item ${!isNetView ? 'active' : ''}" aria-pressed="${!isNetView}" data-action="set-hero-mode" data-mode="gross" id="btn-hero-gross">ברוטו</button>
+          <button type="button" class="m3-btn-group-item ${isNetView ? 'active' : ''}" aria-pressed="${isNetView}" data-action="set-hero-mode" data-mode="net" id="btn-hero-net">נטו</button>
         </div>
       </div>
 
-      <!-- Right Column: Live Clock-In + 4 Compact KPIs -->
-      <div class="hero-side">
-        <div class="live-clock-card ${state.liveClockStart ? 'running' : ''}">
-          <div class="live-clock-info">
-            <span class="live-clock-label">
-              ${
-                state.liveClockStart
-                  ? `פעיל מ-${formatClockStartHM(state.liveClockStart)}${elapsedHours > 16 ? ' · בדוק אם שכחת לעצור!' : ''}`
-                  : 'שעון נוכחות חי'
-              }
-            </span>
-            <span class="live-clock-timer tabular" id="live-clock-readout">
-              ${state.liveClockStart ? formatElapsedHMS(state.liveClockStart) : 'מוכן להחתמה'}
-            </span>
-          </div>
-          <div style="display:flex;align-items:center;gap:6px">
-            ${
-              state.liveClockStart
-                ? `<button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="stop-clock" id="btn-live-clock">
-                    <span class="icon">${ICONS.stop}</span>
-                    <span>סיים ושמור</span>
-                  </button>
-                  <button type="button" class="icon-btn" data-action="cancel-clock" title="בטל שעון פעיל ללא שמירה" aria-label="בטל שעון פעיל">
-                    <span class="icon">${ICONS.close}</span>
-                  </button>`
-                : `<button type="button" class="m3-btn m3-btn-tonal" data-action="start-clock" id="btn-live-clock">
-                    <span class="icon">${ICONS.play}</span>
-                    <span>התחל משמרת</span>
-                  </button>`
-            }
-          </div>
-        </div>
+      <div class="summary-meta tabular">
+        <span class="summary-hours">${formatMinutesToHM(t.totalNetMinutes)} שעות</span>
+        <button type="button" class="wage-pill" data-action="set-tab" data-tab="settings" title="ערוך תעריף שעתי">
+          <span class="nowrap">${payroll.baseHourlyRate.toFixed(2)} ₪/ש׳</span>
+          <span class="icon" style="width:14px;height:14px">${ICONS.edit}</span>
+        </button>
+      </div>
 
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <span class="kpi-label">שעות נטו</span>
-            <span class="kpi-value tabular">${formatMinutesToHM(t.totalNetMinutes)}</span>
-            <span class="kpi-meta tabular">${t.fullTimeProgressPct}% מתקן ${ww.monthlyHours}ש׳ · ${t.shiftCount} משמ׳</span>
-          </div>
-          <div class="kpi-card tone-secondary">
-            <span class="kpi-label">שעות נוספות</span>
-            <span class="kpi-value tabular">${formatMinutesToHM(t.totalOtMinutes)}</span>
-            <span class="kpi-meta tabular">${formatCurrencyILS(b.ot125.pay + b.ot150.pay + b.rest175.pay + b.rest200.pay)}</span>
-          </div>
-          <div class="kpi-card tone-tertiary">
-            <span class="kpi-label">${isSecurity && s.securityWeekend36h !== false ? 'שבת 36ש׳ וחג' : 'שבת וחג'}</span>
-            <span class="kpi-value tabular">${formatMinutesToHM(t.totalRestMinutes)}</span>
-            <span class="kpi-meta tabular">${formatCurrencyILS(b.rest150.pay + b.rest175.pay + b.rest200.pay)}</span>
-          </div>
-          <div class="kpi-card">
-            <span class="kpi-label">נטו משוער</span>
-            <span class="kpi-value tabular" style="color:var(--md-primary)">${formatCurrencyILS(net.netSalary)}</span>
-            <span class="kpi-meta tabular">ניכויים ${net.effectiveDeductionPct}% · מדרגה ${Math.round(net.marginalTaxRate * 100)}%</span>
-          </div>
-        </div>
+      <div class="summary-clock ${state.liveClockStart ? 'running' : ''}">
+        ${
+          state.liveClockStart
+            ? `<span class="summary-clock-timer tabular" id="live-clock-readout" title="${elapsedHours > 16 ? 'שעון פעיל מעל 16 שעות' : `התחיל ב-${formatClockStartHM(state.liveClockStart)}`}">${formatElapsedHMS(state.liveClockStart)}</span>
+               <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="stop-clock" id="btn-live-clock">
+                 <span class="icon">${ICONS.stop}</span>
+                 <span>סיים ושמור</span>
+               </button>
+               <button type="button" class="icon-btn" data-action="cancel-clock" title="בטל שעון פעיל ללא שמירה" aria-label="בטל שעון פעיל">
+                 <span class="icon">${ICONS.close}</span>
+               </button>`
+            : `<button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="start-clock" id="btn-live-clock">
+                 <span class="icon">${ICONS.play}</span>
+                 <span>התחל משמרת</span>
+               </button>`
+        }
       </div>
     </section>
 
@@ -1965,54 +1996,62 @@ function renderDashboardView() {
         : ''
     }
 
-    <!-- Shifts Section (List OR Calendar Grid!) -->
+    <!-- Shifts Section (List OR Calendar Grid) -->
     <section aria-label="יומן משמרות">
       <div class="shifts-header">
         <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
-          <h2>יומן משמרות · ${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}</h2>
-          <div class="m3-btn-group" role="group" aria-label="תצוגת רשימה או לוח שנה">
-            <button type="button" class="m3-btn-group-item ${state.dashboardViewMode === 'list' ? 'active' : ''}" aria-pressed="${state.dashboardViewMode === 'list'}" data-action="set-dashboard-view" data-view="list">
-              <span class="icon" style="width:15px;height:15px">${ICONS.listView}</span>
-              <span>רשימה</span>
-            </button>
-            <button type="button" class="m3-btn-group-item ${state.dashboardViewMode === 'calendar' ? 'active' : ''}" aria-pressed="${state.dashboardViewMode === 'calendar'}" data-action="set-dashboard-view" data-view="calendar">
-              <span class="icon" style="width:15px;height:15px">${ICONS.calendarGrid}</span>
-              <span>לוח שנה</span>
-            </button>
-          </div>
+          <h2>יומן משמרות</h2>
+          ${
+            hasShiftsInMonth
+              ? `<div class="m3-btn-group" role="group" aria-label="תצוגת רשימה או לוח שנה">
+                   <button type="button" class="m3-btn-group-item ${state.dashboardViewMode === 'list' ? 'active' : ''}" aria-pressed="${state.dashboardViewMode === 'list'}" data-action="set-dashboard-view" data-view="list">
+                     <span class="icon" style="width:15px;height:15px">${ICONS.listView}</span>
+                     <span>רשימה</span>
+                   </button>
+                   <button type="button" class="m3-btn-group-item ${state.dashboardViewMode === 'calendar' ? 'active' : ''}" aria-pressed="${state.dashboardViewMode === 'calendar'}" data-action="set-dashboard-view" data-view="calendar">
+                     <span class="icon" style="width:15px;height:15px">${ICONS.calendarGrid}</span>
+                     <span>לוח שנה</span>
+                   </button>
+                 </div>`
+              : ''
+          }
         </div>
 
-        <div class="shifts-toolbar">
-          ${(() => {
-            const sampleCount = state.shifts.filter((sh) => String(sh.id || '').startsWith('sample-')).length;
-            return sampleCount > 0
-              ? `<button type="button" class="m3-btn m3-btn-danger m3-btn-sm" data-action="delete-sample-shifts" title="מחק משמרות דוגמה">
-                   <span class="icon">${ICONS.trash}</span>
-                   <span>מחק דוגמאות (${sampleCount})</span>
-                 </button>`
-              : '';
-          })()}
-          <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-bulk-add" id="btn-bulk-add" title="הזנה מהירה למספר ימים ותבניות">
-            <span class="icon">${ICONS.layers}</span>
-            <span>הזנה מרובה</span>
-          </button>
-          <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-csv" title="ייצא דוח ל-Excel / CSV">
-            <span class="icon">${ICONS.download}</span>
-            <span>CSV</span>
-          </button>
-          <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="print-report" title="הדפס תלוש ודוח מלא">
-            <span class="icon">${ICONS.print}</span>
-            <span>הדפסה</span>
-          </button>
-          <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift" id="btn-add-shift-inline">
-            <span class="icon">${ICONS.add}</span>
-            <span>הוסף משמרת</span>
-          </button>
-        </div>
+        ${
+          hasShiftsInMonth
+            ? `<div class="shifts-toolbar">
+                ${(() => {
+                  const sampleCount = state.shifts.filter((sh) => String(sh.id || '').startsWith('sample-')).length;
+                  return sampleCount > 0
+                    ? `<button type="button" class="m3-btn m3-btn-danger m3-btn-sm" data-action="delete-sample-shifts" title="מחק משמרות דוגמה">
+                         <span class="icon">${ICONS.trash}</span>
+                         <span>מחק דוגמאות (${sampleCount})</span>
+                       </button>`
+                    : '';
+                })()}
+                <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-bulk-add" id="btn-bulk-add" title="הוספת משמרות למספר ימים ותבניות">
+                  <span class="icon">${ICONS.layers}</span>
+                  <span>הזנה מרובה</span>
+                </button>
+                <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-csv" title="ייצא דוח משמרות לאקסל">
+                  <span class="icon">${ICONS.download}</span>
+                  <span>ייצוא לאקסל</span>
+                </button>
+                <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="print-report" title="הדפס תלוש ודוח חודשי">
+                  <span class="icon">${ICONS.print}</span>
+                  <span>הדפס תלוש</span>
+                </button>
+                <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift" id="btn-add-shift-inline">
+                  <span class="icon">${ICONS.add}</span>
+                  <span>הוסף משמרת</span>
+                </button>
+              </div>`
+            : ''
+        }
       </div>
 
       ${
-        state.dashboardViewMode === 'list'
+        hasShiftsInMonth && state.dashboardViewMode === 'list'
           ? `
       <div class="shifts-filter-bar">
         <div class="chip-row" role="group" aria-label="סינון משמרות">
@@ -2055,8 +2094,8 @@ function renderDashboardView() {
       }
 
       ${
-        isSyncingCloud && payroll.shifts.length === 0
-          ? `<div class="lazy-loading-box"><span class="icon">${ICONS.firebase}</span><span>מסנכרן משמרות מהענן...</span></div>`
+        !hasShiftsInMonth
+          ? renderEmptyShiftsState(false)
           : state.dashboardViewMode === 'calendar'
             ? renderCalendarGridView({
                 viewYear: state.viewYear,
@@ -2066,18 +2105,27 @@ function renderDashboardView() {
                 todayYmd: today.ymd,
               })
             : filteredShifts.length === 0
-              ? renderEmptyShiftsState(payroll.shifts.length > 0)
+              ? renderEmptyShiftsState(true)
               : `<div class="shifts-list">
-                  ${filteredShifts.map(renderShiftCard).join('')}
-                </div>`
+                  ${visibleShifts.map(renderShiftCard).join('')}
+                </div>
+                ${
+                  remainingShiftsCount > 0
+                    ? `<div class="shifts-show-more">
+                         <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="show-more-shifts">
+                           <span>הצג עוד משמרות (נותרו ${remainingShiftsCount})</span>
+                         </button>
+                       </div>`
+                    : ''
+                }`
       }
     </section>
 
-    <!-- Single Unified Analytics Card (Payslip / Rate Tiers / Weekly Cap) -->
-    ${renderUnifiedAnalyticsCard(payroll)}
+    <!-- Single Unified Analytics Card (hidden when month has no shifts) -->
+    ${hasShiftsInMonth ? renderUnifiedAnalyticsCard(payroll) : ''}
 
-    <!-- Print-Only Full Monthly Payslip (renders cleanly on light paper regardless of active tab/theme) -->
-    ${renderPrintOnlyPayslip(payroll)}
+    <!-- Print-Only Full Monthly Payslip -->
+    ${hasShiftsInMonth ? renderPrintOnlyPayslip(payroll) : ''}
   `;
 }
 
@@ -2102,8 +2150,8 @@ function renderPrintOnlyPayslip(payroll) {
     <section class="print-only-payslip" aria-hidden="true">
       <div class="print-header">
         <div>
-          <h2>שכר+ · דוח שכר ותלוש משוער — ${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}</h2>
-          <div>${isSecurity ? `ענף השמירה והאבטחה (${escapeHtml(payroll.activeMinWage.roleName)})` : 'עובד כללי במשק'} · תעריף בסיס: ${payroll.baseHourlyRate.toFixed(2)} ₪/ש׳</div>
+          <h2>שכר+ — דוח שכר ותלוש משוער (${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear})</h2>
+          <div>${isSecurity ? `ענף השמירה והאבטחה (${escapeHtml(payroll.activeMinWage.roleName)})` : 'עובד כללי במשק'}, תעריף בסיס: ${payroll.baseHourlyRate.toFixed(2)} ₪/ש׳</div>
         </div>
         <div>הופק בתאריך: ${getLocalTodayYMD()}</div>
       </div>
@@ -2128,11 +2176,11 @@ function renderPrintOnlyPayslip(payroll) {
           ${t.globalOvertimePay > 0 ? `<tr><td>גמול שעות נוספות גלובלי</td><td>סעיף 26</td><td>${formatCurrencyILS(t.globalOvertimePay)}</td></tr>` : ''}
           ${t.travelPay > 0 ? `<tr><td>דמי נסיעות</td><td>${t.travelDaysWorked} ימים</td><td>${formatCurrencyILS(t.travelPay)}</td></tr>` : ''}
           ${t.havraaPay > 0 ? `<tr><td>דמי הבראה חודשיים</td><td>${payroll.havraa.days} ימים/שנה</td><td>${formatCurrencyILS(t.havraaPay)}</td></tr>` : ''}
-          ${ls.vacationDays || ls.sickDays || ls.miluimDays ? `<tr><td>היעדרויות</td><td>חופשה: ${ls.vacationDays || 0} · מחלה: ${ls.sickDays || 0} · מילואים: ${ls.miluimDays || 0}</td><td>כלול בעבודה</td></tr>` : ''}
+          ${ls.vacationDays || ls.sickDays || ls.miluimDays ? `<tr><td>היעדרויות</td><td>חופשה: ${ls.vacationDays || 0}, מחלה: ${ls.sickDays || 0}, מילואים: ${ls.miluimDays || 0}</td><td>כלול בעבודה</td></tr>` : ''}
           <tr><td><strong>סה"כ ברוטו</strong></td><td></td><td><strong>${formatCurrencyILS(t.grandTotalPay)}</strong></td></tr>
           <tr><td>מס הכנסה (${s.creditPoints} נק׳)</td><td>מדרגה ${Math.round(net.marginalTaxRate * 100)}%</td><td>${formatSignedILS(-net.incomeTax)}</td></tr>
-          <tr><td>ביטוח לאומי + בריאות</td><td>ב"ל ${formatCurrencyILS(net.nationalInsurance)} · בריאות ${formatCurrencyILS(net.healthTax)}</td><td>${formatSignedILS(-net.btlTotal)}</td></tr>
-          <tr><td>פנסיה עובד + קה"ש עובד</td><td>פנסיה ${formatCurrencyILS(net.pensionEmployee)} · קה"ש ${formatCurrencyILS(net.khEmployee)}</td><td>${formatSignedILS(-(net.pensionEmployee + net.khEmployee))}</td></tr>
+          <tr><td>ביטוח לאומי + בריאות</td><td>ב"ל ${formatCurrencyILS(net.nationalInsurance)}, בריאות ${formatCurrencyILS(net.healthTax)}</td><td>${formatSignedILS(-net.btlTotal)}</td></tr>
+          <tr><td>פנסיה עובד + קה"ש עובד</td><td>פנסיה ${formatCurrencyILS(net.pensionEmployee)}, קה"ש ${formatCurrencyILS(net.khEmployee)}</td><td>${formatSignedILS(-(net.pensionEmployee + net.khEmployee))}</td></tr>
           <tr><td><strong>נטו משוער לבנק</strong></td><td></td><td><strong>${formatCurrencyILS(net.netSalary)}</strong></td></tr>
         </tbody>
       </table>
@@ -2168,71 +2216,37 @@ function renderUnifiedAnalyticsCard(payroll) {
   let bodyHtml = '';
 
   if (tab === 'payslip') {
-    const g = Math.max(1, net.grossTotal);
-    const netBarSegs = [
-      { label: 'נטו בבנק', val: net.netSalary, color: 'var(--md-tier-100)' },
-      { label: 'מס הכנסה', val: net.incomeTax, color: 'var(--md-tier-rest)' },
-      { label: 'ביטוח לאומי ובריאות', val: net.btlTotal, color: 'var(--md-tier-150)' },
-      { label: 'פנסיה וקה"ש', val: net.pensionEmployee + net.khEmployee, color: 'var(--md-tier-125)' },
-    ].filter((x) => x.val > 0);
-
     const employerParts = [];
     if (net.employerPension > 0) employerParts.push(`פנסיה ${formatCurrencyILS(net.employerPension)}`);
     if (net.employerSeverance > 0) employerParts.push(`פיצויים ${formatCurrencyILS(net.employerSeverance)}`);
     if (net.employerKH > 0) employerParts.push(`קה"ש ${formatCurrencyILS(net.employerKH)}`);
 
+    const grossParts = [`עבודה ${formatCurrencyILS(t.workPay)}`];
+    if (t.globalOvertimePay > 0) grossParts.push(`ש"נ גלובלי ${formatCurrencyILS(t.globalOvertimePay)}`);
+    if (t.travelPay > 0) grossParts.push(`נסיעות ${formatCurrencyILS(t.travelPay)}`);
+    if (t.havraaPay > 0) grossParts.push(`הבראה ${formatCurrencyILS(t.havraaPay)}`);
+
     bodyHtml = `
-      <div class="payslip-grid" id="net-payslip-card">
-        <div class="payslip-summary-box tabular">
-          <div>
-            <div class="kpi-label">שכר נטו משוער לחשבון הבנק${isSecurity ? ` · תשלום עד ה-${escapeHtml(s.salaryPayDay || 9)} לחודש` : ''}</div>
-            <div class="payslip-net-amount" id="payslip-net-amount">${formatCurrencyILS(net.netSalary)}</div>
-            <div class="payslip-deduction-meta" style="margin-top:4px">
-              מתוך ברוטו <strong>${formatCurrencyILS(net.grossTotal)}</strong> · ניכויים: ${formatCurrencyILS(net.totalDeductions)} (${net.effectiveDeductionPct}%)
-            </div>
+      <div class="payslip-compact" id="net-payslip-card">
+        <div class="payslip-meta-row tabular">
+          <div class="inline-meta">
+            <span>ברוטו <strong>${formatCurrencyILS(net.grossTotal)}</strong></span>
+            <span>ניכויים <strong>${formatCurrencyILS(net.totalDeductions)}</strong> (${net.effectiveDeductionPct}%)</span>
+            <span>נטו <strong>${formatCurrencyILS(net.netSalary)}</strong></span>
           </div>
-
-          <div>
-            <div class="tier-bar" role="img" aria-label="חלוקת ברוטו לנטו וניכויים">
-              ${
-                netBarSegs.length
-                  ? netBarSegs
-                      .map((seg) => `<div class="tier-segment" style="width:${((seg.val / g) * 100).toFixed(2)}%;background:${seg.color}" title="${seg.label}: ${formatCurrencyILS(seg.val)}"></div>`)
-                      .join('')
-                  : '<div class="tier-segment" style="width:100%;background:var(--md-outline-variant);opacity:0.4"></div>'
-              }
-            </div>
-            <div class="tier-legend" style="margin-top:8px">
-              ${netBarSegs
-                .map(
-                  (seg) => `
-                <span class="legend-item">
-                  <span class="legend-swatch" style="background:${seg.color}"></span>
-                  <span>${seg.label} (${Math.round((seg.val / g) * 100)}%)</span>
-                </span>`,
-                )
-                .join('')}
-            </div>
+          <div class="inline-meta payslip-deduction-meta">
+            ${grossParts.map((p) => `<span>${p}</span>`).join('')}
+            ${isSecurity ? `<span>תשלום עד ה-${escapeHtml(s.salaryPayDay || 9)} לחודש</span>` : ''}
           </div>
-
-          ${
-            net.totalEmployerBenefits > 0
-              ? `<div class="employer-strip">
-                  <span>הפרשות מעסיק (${employerParts.join(' · ')}):</span>
-                  <span>${formatSignedILS(net.totalEmployerBenefits)}</span>
-                </div>`
-              : ''
-          }
         </div>
 
         <div class="bucket-list tabular">
           <div class="payslip-deduction-row">
             <div>
               <div style="font-weight:700">מס הכנסה (מדרגה ${Math.round(net.marginalTaxRate * 100)}%)</div>
-              <div class="payslip-deduction-meta">
-                ${escapeHtml(s.creditPoints)} נק׳ זיכוי (${formatSignedILS(-net.creditPointsValue)})${
-                  net.pensionTaxCredit45a > 0 ? ` · פנסיה 45א (${formatSignedILS(-net.pensionTaxCredit45a)})` : ''
-                }
+              <div class="payslip-deduction-meta inline-meta">
+                <span>${escapeHtml(s.creditPoints)} נק׳ זיכוי (${formatSignedILS(-net.creditPointsValue)})</span>
+                ${net.pensionTaxCredit45a > 0 ? `<span>פנסיה 45א (${formatSignedILS(-net.pensionTaxCredit45a)})</span>` : ''}
               </div>
             </div>
             <strong style="color:${net.incomeTax > 0 ? 'var(--md-tier-rest)' : 'var(--md-primary)'}">
@@ -2243,74 +2257,101 @@ function renderUnifiedAnalyticsCard(payroll) {
           <div class="payslip-deduction-row">
             <div>
               <div style="font-weight:700">ביטוח לאומי ובריאות</div>
-              <div class="payslip-deduction-meta">ביטוח לאומי ${formatCurrencyILS(net.nationalInsurance)} · בריאות ${formatCurrencyILS(net.healthTax)}</div>
+              <div class="payslip-deduction-meta inline-meta">
+                <span>ביטוח לאומי ${formatCurrencyILS(net.nationalInsurance)}</span>
+                <span>בריאות ${formatCurrencyILS(net.healthTax)}</span>
+              </div>
             </div>
             <strong>${formatSignedILS(-net.btlTotal)}</strong>
           </div>
 
-          <div class="payslip-deduction-row ${!s.enablePension ? 'is-muted-row' : ''}">
-            <div>
-              <div style="font-weight:700">פנסיה (${s.enablePension ? `${escapeHtml(s.pensionEmployeePct)}%` : 'כבוי'})</div>
-              <div class="payslip-deduction-meta">שכר קובע: ${formatCurrencyILS(net.pensionBase)}</div>
-            </div>
-            <strong>${net.pensionEmployee > 0 ? formatSignedILS(-net.pensionEmployee) : formatCurrencyILS(0)}</strong>
-          </div>
+          ${
+            s.enablePension
+              ? `<div class="payslip-deduction-row">
+                  <div>
+                    <div style="font-weight:700">פנסיה (${escapeHtml(s.pensionEmployeePct)}%)</div>
+                    <div class="payslip-deduction-meta">שכר קובע: ${formatCurrencyILS(net.pensionBase)}</div>
+                  </div>
+                  <strong>${net.pensionEmployee > 0 ? formatSignedILS(-net.pensionEmployee) : formatCurrencyILS(0)}</strong>
+                </div>`
+              : ''
+          }
 
           ${
             s.enableKerenHishtalmut
               ? `<div class="payslip-deduction-row">
                   <div>
                     <div style="font-weight:700">קרן השתלמות (${escapeHtml(s.khEmployeePct)}% עובד)</div>
-                    <div class="payslip-deduction-meta">בסיס ${formatCurrencyILS(net.khBase)} · מעסיק ${formatSignedILS(net.employerKH)}${
-                      net.khTaxableBenefit > 0 ? ` · זקיפת שווי ${formatCurrencyILS(net.khTaxableBenefit)}` : ''
-                    }</div>
+                    <div class="payslip-deduction-meta inline-meta">
+                      <span>בסיס ${formatCurrencyILS(net.khBase)}</span>
+                      <span>מעסיק ${formatSignedILS(net.employerKH)}</span>
+                      ${net.khTaxableBenefit > 0 ? `<span>זקיפת שווי ${formatCurrencyILS(net.khTaxableBenefit)}</span>` : ''}
+                    </div>
                   </div>
                   <strong>${formatSignedILS(-net.khEmployee)}</strong>
                 </div>`
               : ''
           }
         </div>
+
+        ${
+          net.totalEmployerBenefits > 0
+            ? `<div class="employer-strip tabular">
+                <span class="inline-meta"><span>הפרשות מעסיק:</span>${employerParts.map((p) => `<span>${p}</span>`).join('')}</span>
+                <span>${formatSignedILS(net.totalEmployerBenefits)}</span>
+              </div>`
+            : ''
+        }
       </div>
     `;
   } else if (tab === 'tiers') {
+    const tierRows = [
+      { label: 'שעות רגילות (100%)', bucket: b.regular100, color: 'var(--md-tier-100)' },
+      { label: 'נוספות שעתיים ראשונות (125%)', bucket: b.ot125, color: 'var(--md-tier-125)' },
+      { label: 'נוספות מהשעה ה-3 (150%)', bucket: b.ot150, color: 'var(--md-tier-150)' },
+      {
+        label: isSecurity && s.securityWeekend36h !== false ? 'שבת אבטחה 36ש׳ / חג (150%)' : 'מנוחה שבועית / חג (150%)',
+        bucket: b.rest150,
+        color: 'var(--md-tier-rest)',
+      },
+      { label: 'נוספות שבת/חג — 2 ראשונות (175%)', bucket: b.rest175, color: 'var(--md-tier-rest-ot)' },
+      { label: 'נוספות שבת/חג — מהשעה ה-3 (200%)', bucket: b.rest200, color: 'var(--md-tier-rest-ot)' },
+    ].filter((r) => r.bucket.minutes > 0);
+
     bodyHtml = `
       <div class="bucket-list tabular">
-        ${renderBucketRow('שעות רגילות (100%)', b.regular100, 'var(--md-tier-100)')}
-        ${renderBucketRow('נוספות שעתיים ראשונות (125%)', b.ot125, 'var(--md-tier-125)')}
-        ${renderBucketRow('נוספות מהשעה ה-3 (150%)', b.ot150, 'var(--md-tier-150)')}
-        ${renderBucketRow(isSecurity && s.securityWeekend36h !== false ? 'שבת אבטחה 36ש׳ / חג (150%)' : 'מנוחה שבועית / חג (150%)', b.rest150, 'var(--md-tier-rest)')}
-        ${renderBucketRow('נוספות שבת/חג — 2 ראשונות (175%)', b.rest175, 'var(--md-tier-rest-ot)')}
-        ${renderBucketRow('נוספות שבת/חג — מהשעה ה-3 (200%)', b.rest200, 'var(--md-tier-rest-ot)')}
+        ${tierRows.map((r) => renderBucketRow(r.label, r.bucket, r.color)).join('')}
       </div>
     `;
   } else {
-    bodyHtml =
-      payroll.weeks.length === 0
-        ? `<p class="card-subtitle">הוסף משמרות לחודש זה כדי לראות את הפריסה השבועית מול תקן ${ww.weeklyCapHours} השעות.</p>`
-        : `<div class="weekly-chart tabular">
-            ${payroll.weeks
-              .map((w) => {
-                const maxScaleMin = Math.max(54 * 60, w.totalMinutes);
-                const regPct = Math.min(100, (w.regularMinutes / maxScaleMin) * 100);
-                const otPct = Math.min(100 - regPct, (w.totalOtMinutes / maxScaleMin) * 100);
-                const capLeftPct = (ww.weeklyCapMin / maxScaleMin) * 100;
-                return `
-                <div class="week-row">
-                  <div class="week-row-head">
-                    <span>שבוע <bdi class="ltr-inline">${formatShortHebDate(w.weekKey)} – ${formatShortHebDate(w.weekEndYMD)}</bdi>${
-                      isSecurity && Number(s.minWeeklyShifts ?? 5) > 0 ? ` · ${w.shiftCount}/${Number(s.minWeeklyShifts ?? 5)} משמ׳` : ''
-                    }</span>
-                    <span>${formatMinutesToHM(w.totalMinutes)} ש׳ ${w.totalOtMinutes > 0 ? `(${formatMinutesToHM(w.totalOtMinutes)} נוספות)` : ''} · ${formatCurrencyILS(w.totalPay)}</span>
-                  </div>
-                  <div class="week-bar-track">
-                    <div class="week-bar-reg" style="width:${regPct.toFixed(1)}%"></div>
-                    ${otPct > 0 ? `<div class="week-bar-ot" style="width:${otPct.toFixed(1)}%"></div>` : ''}
-                    <div class="week-cap-line" style="right:${capLeftPct.toFixed(1)}%" title="תקן ${ww.weeklyCapHours} שעות שבועיות"></div>
-                  </div>
-                </div>`;
-              })
-              .join('')}
+    bodyHtml = `<div class="weekly-chart tabular">
+      ${payroll.weeks
+        .map((w) => {
+          const maxScaleMin = Math.max(54 * 60, w.totalMinutes);
+          const regPct = Math.min(100, (w.regularMinutes / maxScaleMin) * 100);
+          const otPct = Math.min(100 - regPct, (w.totalOtMinutes / maxScaleMin) * 100);
+          const capLeftPct = (ww.weeklyCapMin / maxScaleMin) * 100;
+          return `
+          <div class="week-row">
+            <div class="week-row-head">
+              <span class="inline-meta">
+                <span>שבוע <bdi class="ltr-inline">${formatShortHebDate(w.weekKey)} – ${formatShortHebDate(w.weekEndYMD)}</bdi></span>
+                ${isSecurity && Number(s.minWeeklyShifts ?? 5) > 0 ? `<span>${w.shiftCount}/${Number(s.minWeeklyShifts ?? 5)} משמ׳</span>` : ''}
+              </span>
+              <span class="inline-meta">
+                <span>${formatMinutesToHM(w.totalMinutes)} ש׳${w.totalOtMinutes > 0 ? ` (${formatMinutesToHM(w.totalOtMinutes)} נוספות)` : ''}</span>
+                <strong>${formatCurrencyILS(w.totalPay)}</strong>
+              </span>
+            </div>
+            <div class="week-bar-track">
+              <div class="week-bar-reg" style="width:${regPct.toFixed(1)}%"></div>
+              ${otPct > 0 ? `<div class="week-bar-ot" style="width:${otPct.toFixed(1)}%"></div>` : ''}
+              <div class="week-cap-line" style="right:${capLeftPct.toFixed(1)}%" title="תקן ${ww.weeklyCapHours} שעות שבועיות"></div>
+            </div>
           </div>`;
+        })
+        .join('')}
+    </div>`;
   }
 
   return `
@@ -2338,9 +2379,8 @@ function renderUnifiedAnalyticsCard(payroll) {
 }
 
 function renderBucketRow(label, bucket, color) {
-  const dimmed = bucket.minutes === 0 ? 'is-muted-row' : '';
   return `
-    <div class="bucket-row ${dimmed}">
+    <div class="bucket-row">
       <div class="bucket-name">
         <span class="legend-swatch" style="background:${color}"></span>
         <span>${label}</span>
@@ -2362,15 +2402,22 @@ function renderShiftCard(shift) {
         ? 'is-night'
         : '';
 
+  const activeBuckets = Object.values(shift.buckets).filter((b) => b.minutes > 0);
+  const isAllRegular100 =
+    activeBuckets.length === 1 && Math.round(activeBuckets[0].rateMultiplier * 100) === 100;
+
   const tierPills =
     et === 'miluim'
       ? ''
       : et === 'sick'
-        ? `<span class="tier-chip tabular"><bdi class="ltr-inline">${formatMinutesToHM(shift.netMinutes)} × ${Math.round((shift.sickPayRate ?? 0) * 100)}%</bdi></span>`
-        : Object.values(shift.buckets)
-            .filter((b) => b.minutes > 0)
-            .map((b) => `<span class="tier-chip tabular"><bdi class="ltr-inline">${formatMinutesToHM(b.minutes)} × ${Math.round(b.rateMultiplier * 100)}%</bdi></span>`)
-            .join('');
+        ? Math.round((shift.sickPayRate ?? 0) * 100) !== 100
+          ? `<span class="tier-chip tabular"><bdi class="ltr-inline">${formatMinutesToHM(shift.netMinutes)} × ${Math.round((shift.sickPayRate ?? 0) * 100)}%</bdi></span>`
+          : ''
+        : isAllRegular100
+          ? ''
+          : activeBuckets
+              .map((b) => `<span class="tier-chip tabular"><bdi class="ltr-inline">${formatMinutesToHM(b.minutes)} × ${Math.round(b.rateMultiplier * 100)}%</bdi></span>`)
+              .join('');
 
   const warningsHtml =
     shift.warnings && shift.warnings.length > 0
@@ -2399,14 +2446,23 @@ function renderShiftCard(shift) {
     ? `<span class="shift-time-range">${escapeHtml(ENTRY_TYPE_MAP[et]?.label || et)}</span>
        ${
          et === 'miluim'
-           ? `<span class="shift-net-pill">תגמול ביטוח לאומי (+1 יום מועדפת)</span>`
-           : `<span class="shift-net-pill tabular">${formatMinutesToHM(shift.netMinutes)} ש׳ משולמות</span>`
+           ? `<span class="shift-net-text">תגמול ביטוח לאומי (+1 יום מועדפת)</span>`
+           : `<span class="shift-net-text tabular">${formatMinutesToHM(shift.netMinutes)} ש׳ משולמות</span>`
        }`
     : `<span class="shift-time-range tabular"><bdi class="ltr-inline">${escapeHtml(shift.startTime)} – ${escapeHtml(shift.endTime)}${shift.crossesMidnight ? ' (+1)' : ''}</bdi></span>
-       <span class="shift-net-pill tabular">${formatMinutesToHM(shift.netMinutes)} ש׳ נטו${shift.unpaidBreakMin > 0 ? ` · ניכוי ${shift.unpaidBreakMin} דק׳` : ''}</span>`;
+       <span class="shift-net-text tabular">${formatMinutesToHM(shift.netMinutes)} ש׳ נטו</span>
+       ${shift.unpaidBreakMin > 0 ? `<span class="shift-net-text tabular">ניכוי ${shift.unpaidBreakMin} דק׳</span>` : ''}`;
 
   return `
-    <article class="shift-card ${isLeave ? 'shift-card-leave' : ''}" data-shift-id="${escapeHtml(shift.id)}">
+    <article
+      class="shift-card"
+      data-shift-id="${escapeHtml(shift.id)}"
+      data-action="edit-shift"
+      data-id="${escapeHtml(shift.id)}"
+      role="button"
+      tabindex="0"
+      aria-label="ערוך משמרת בתאריך ${escapeHtml(shift.date)}"
+    >
       <div class="shift-date-badge ${badgeClass}">
         <span class="shift-date-day tabular">${shift.dateInfo.day}</span>
         <span class="shift-date-dow">יום ${HEBREW_DAYS_SHORT[shift.dateInfo.dayOfWeek]}</span>
@@ -2436,13 +2492,11 @@ function renderShiftCard(shift) {
           <button type="button" class="icon-btn" data-action="duplicate-shift" data-id="${escapeHtml(shift.id)}" title="שכפל משמרת" aria-label="שכפל משמרת">
             <span class="icon">${ICONS.copy}</span>
           </button>
-          <button type="button" class="icon-btn" data-action="edit-shift" data-id="${escapeHtml(shift.id)}" title="ערוך משמרת" aria-label="ערוך משמרת">
-            <span class="icon">${ICONS.edit}</span>
-          </button>
           <button type="button" class="icon-btn" data-action="delete-shift" data-id="${escapeHtml(shift.id)}" title="מחק משמרת" aria-label="מחק משמרת">
             <span class="icon">${ICONS.trash}</span>
           </button>
         </div>
+        <span class="row-cue icon" aria-hidden="true">${ICONS.chevronLeft}</span>
       </div>
     </article>
   `;
@@ -2451,16 +2505,15 @@ function renderShiftCard(shift) {
 function renderEmptyShiftsState(hasUnfilteredShifts) {
   return `
     <div class="empty-state">
-      <div class="empty-shape">
-        <span class="shape-bg">${M3_SHAPES.clover}</span>
-        <span class="icon icon-lg" style="position:relative;z-index:1">${ICONS.clock}</span>
+      <div class="empty-icon">
+        <span class="icon icon-lg">${ICONS.clock}</span>
       </div>
       <h3>${hasUnfilteredShifts ? 'אין משמרות שתואמות לסינון או לחיפוש' : `אין משמרות לחודש ${HEBREW_MONTHS[state.viewMonth - 1]} ${state.viewYear}`}</h3>
-      <p class="card-subtitle" style="max-width:440px">
+      <p class="empty-state-copy">
         ${
           hasUnfilteredShifts
-            ? 'נסה לנקות את החיפוש או לעבור לסינון "הכל" כדי לראות את כל המשמרות בחודש.'
-            : 'התחל להזין משמרות, השתמש בהזנה המרובה לשיבוץ שבועי מהיר, הפעל את השעון החי או טען שבוע לדוגמה.'
+            ? 'נקה את החיפוש או הסינון כדי להציג את כל המשמרות בחודש.'
+            : 'הוסף משמרות כדי לחשב אוטומטית שעות נוספות, שבת, חגים ותלוש נטו חודשי.'
         }
       </p>
       <div class="chip-row" style="justify-content:center">
@@ -2469,7 +2522,7 @@ function renderEmptyShiftsState(hasUnfilteredShifts) {
             ? `<button type="button" class="m3-btn m3-btn-tonal" data-action="reset-shift-filters">הצג את כל המשמרות</button>`
             : `<button type="button" class="m3-btn m3-btn-filled" data-action="open-add-shift">
                  <span class="icon">${ICONS.add}</span>
-                 <span>הוסף משמרת ראשונה</span>
+                 <span>הוסף משמרת</span>
                </button>
                <button type="button" class="m3-btn m3-btn-tonal" data-action="open-bulk-add">
                  <span class="icon">${ICONS.layers}</span>
@@ -2527,23 +2580,17 @@ function renderSettingsView() {
       <!-- Card 0 (Full Width): Sector & Security Extension Order Settings -->
       <section class="surface-card settings-card-full" aria-label="ענף תעסוקה ותנאי אבטחה">
         <div class="card-header">
-          <div>
-            <h2>ענף תעסוקה וחוקי ענף השמירה והאבטחה</h2>
-            <div class="card-subtitle">בחר בין צווי ההרחבה ותנאי הסכם האבטחה (ברירת מחדל) לבין חוקי העבודה הכלליים במשק</div>
-          </div>
-          <span class="tag-pill ${isSecurity ? 'primary' : 'neutral'}">
-            ${isSecurity ? 'ענף השמירה והאבטחה · 2026–2027' : 'עובד כללי במשק'}
-          </span>
+          <h2>ענף תעסוקה וחוקי עבודה</h2>
         </div>
 
         <div class="field-group">
           <label class="field-label">מצב חישוב חוקי עבודה</label>
           <div class="m3-btn-group m3-btn-group-grid-2" role="group" aria-label="בחירת ענף תעסוקה">
             <button type="button" class="m3-btn-group-item ${isSecurity ? 'active' : ''}" data-action="set-sector" data-sector="security" id="btn-sector-security">
-              ענף השמירה והאבטחה (צו הרחבה 2014 + 2022)
+              ענף השמירה והאבטחה (צו הרחבה)
             </button>
             <button type="button" class="m3-btn-group-item ${!isSecurity ? 'active' : ''}" data-action="set-sector" data-sector="general" id="btn-sector-general">
-              עובד כללי במשק (חוקים כלליים)
+              עובד כללי במשק
             </button>
           </div>
         </div>
@@ -2553,62 +2600,50 @@ function renderSettingsView() {
             ? `
           <div class="field-row-2">
             <div class="field-group">
-              <label class="field-label" for="select-security-role">דרגת הכשרה / תפקיד באבטחה (למינימום הענפי)</label>
+              <label class="field-label" for="select-security-role" title="מינימום ${activeMinWage.periodLabel}: ${activeMinWage.hourly.toFixed(2)} ₪ לשעה${refYmd < '2027-01-01' && jan2027Min && jan2027Min.hourly > activeMinWage.hourly ? `, מ-01.01.2027 עולה ל-${jan2027Min.hourly.toFixed(2)} ₪` : ''}">דרגת הכשרה / תפקיד באבטחה</label>
               <select id="select-security-role" class="m3-select" data-setting-input="securityRole">
                 ${SECURITY_ROLES.map((r) => {
                   const w = getSecurityMinimumWage(r.id, refYmd);
                   return `<option value="${r.id}" ${(s.securityRole || 'guard') === r.id ? 'selected' : ''}>${escapeHtml(r.name)} — ${w.hourly.toFixed(2)} ₪/ש׳</option>`;
                 }).join('')}
               </select>
-              <span class="field-hint">
-                מינימום ${activeMinWage.periodLabel}: <strong>${activeMinWage.hourly.toFixed(2)} ₪/ש׳</strong> (${activeMinWage.monthly.toLocaleString('he-IL')} ₪/חודש)${
-                  refYmd < '2027-01-01' && jan2027Min && jan2027Min.hourly > activeMinWage.hourly
-                    ? ` · מ-01.01.2027 עולה ל-<strong>${jan2027Min.hourly.toFixed(2)} ₪/ש׳</strong>`
-                    : ''
-                }
-              </span>
             </div>
 
-            <div class="field-group">
-              <label class="field-label" for="select-security-seniority">ותק בענף לדמי הבראה חודשיים (${SECURITY_SECTOR_LAW_2026.HAVRAA_DAILY_RATE.toFixed(2)} ₪/יום)</label>
-              <select id="select-security-seniority" class="m3-select" data-setting-input="securitySeniorityYears" ${!s.securityIncludeHavraa ? 'disabled' : ''}>
-                ${SECURITY_SECTOR_LAW_2026.HAVRAA_SENIORITY_TIERS.map(
-                  (tier) =>
-                    `<option value="${tier.sampleYear}" ${activeTier.id === tier.id ? 'selected' : ''}>${escapeHtml(tier.label)}</option>`,
-                ).join('')}
-              </select>
-              <span class="field-hint">משולם יחסית לשעות הרגילות (עד 182 ש׳) ונכלל בבסיס הפנסיה וקרן ההשתלמות (סעיף 36).</span>
-            </div>
+            ${
+              s.securityIncludeHavraa
+                ? `<div class="field-group">
+                    <label class="field-label" for="select-security-seniority" title="משולם יחסית לשעות הרגילות (עד 182 ש׳) ונכלל בבסיס הפנסיה וקה״ש">ותק בענף לדמי הבראה (${SECURITY_SECTOR_LAW_2026.HAVRAA_DAILY_RATE.toFixed(2)} ₪/יום)</label>
+                    <select id="select-security-seniority" class="m3-select" data-setting-input="securitySeniorityYears">
+                      ${SECURITY_SECTOR_LAW_2026.HAVRAA_SENIORITY_TIERS.map(
+                        (tier) =>
+                          `<option value="${tier.sampleYear}" ${activeTier.id === tier.id ? 'selected' : ''}>${escapeHtml(tier.label)}</option>`,
+                      ).join('')}
+                    </select>
+                  </div>`
+                : ''
+            }
           </div>
 
           <div class="field-row-2">
             <div class="field-group">
-              <label class="field-label" for="input-employment-start">תאריך תחילת עבודה בהסכם</label>
+              <label class="field-label" for="input-employment-start" title="פנסיה לאחר חודש וקה״ש לאחר חודשיים רטרואקטיבית מיום 1">תאריך תחילת עבודה</label>
               <input id="input-employment-start" class="m3-input tabular" type="date" value="${escapeHtml(s.employmentStartDate || '')}" data-setting-input="employmentStartDate" />
-              <span class="field-hint">פנסיה לאחר חודש (סעיף 18) וקה״ש לאחר חודשיים (סעיף 24) — רטרו מיום 1.</span>
             </div>
 
             <div class="field-group">
-              <label class="field-label" for="input-min-weekly-shifts">יעד משמרות שבועי בהסכם (0 = ללא יעד)</label>
+              <label class="field-label" for="input-min-weekly-shifts" title="0 ללא יעד שבועי">יעד משמרות שבועי</label>
               <input id="input-min-weekly-shifts" class="m3-input tabular" type="number" min="0" max="7" step="1" value="${Number(s.minWeeklyShifts ?? 5)}" data-setting-input="minWeeklyShifts" />
-              <span class="field-hint">משמרת תקנית 9 שעות · תשלום שכר חודשי עד ה-${escapeHtml(s.salaryPayDay || 9)} לחודש (סעיף 15).</span>
             </div>
           </div>
 
           <div class="field-row-2" style="margin-top:4px">
-            <div class="m3-switch-row" style="margin-bottom:0">
-              <div>
-                <div class="field-label">חלון שבת קבוע 36 שעות (שישי 16:00 – ראשון 04:00)</div>
-                <div class="field-hint">סעיף 9 בצו 2022 · כבה רק עבור מאבטחי טיולים ומשלחות</div>
-              </div>
+            <div class="m3-switch-row" style="margin-bottom:0" title="סעיף 9 בצו 2022 — כבה רק עבור מאבטחי טיולים">
+              <div class="field-label">חלון שבת קבוע 36 שעות (שישי 16:00 – ראשון 04:00)</div>
               <button type="button" class="m3-switch" role="switch" aria-checked="${s.securityWeekend36h !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="securityWeekend36h" aria-label="חלון שבת 36 שעות באבטחה"></button>
             </div>
 
-            <div class="m3-switch-row" style="margin-bottom:0">
-              <div>
-                <div class="field-label">כלול דמי הבראה חודשיים בחישוב השכר</div>
-                <div class="field-hint">1/12 מהזכאות השנתית (עד ${formatCurrencyILS(fullMonthlyHavraa)} למשרה מלאה)</div>
-              </div>
+            <div class="m3-switch-row" style="margin-bottom:0" title="1/12 מהזכאות השנתית (עד ${formatCurrencyILS(fullMonthlyHavraa)} למשרה מלאה)">
+              <div class="field-label">דמי הבראה חודשיים</div>
               <button type="button" class="m3-switch" role="switch" aria-checked="${s.securityIncludeHavraa ? 'true' : 'false'}" data-action="toggle-setting" data-key="securityIncludeHavraa" aria-label="דמי הבראה חודשיים באבטחה"></button>
             </div>
           </div>
@@ -2617,7 +2652,7 @@ function renderSettingsView() {
             needsContractSync
               ? `
             <div class="security-sync-strip">
-              <span>ההגדרות השמורות שונות מתנאי הסכם העבודה החתום (קה"ש על שכר יסוד+הבראה ללא תקרה · 7%/7.5%/8.33% פנסיה · תחילת עבודה 27.12.2026).</span>
+              <span>ההגדרות השמורות שונות מתנאי הסכם העבודה החתום (קה"ש על יסוד והבראה, 7%/7.5%/8.33% פנסיה).</span>
               <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="apply-contract-preset" id="btn-apply-contract-preset">
                 <span class="icon">${ICONS.shield}</span>
                 <span>החל תנאי הסכם העבודה</span>
@@ -2632,11 +2667,8 @@ function renderSettingsView() {
       <!-- Card 1: Base Wage -->
       <section class="surface-card">
         <div class="card-header">
-          <div>
-            <h2>שכר בסיס ונסיעות</h2>
-            <div class="card-subtitle">הבסיס לכל חישובי 100%, 125%, 150%, 175% ו-200%</div>
-          </div>
-          <span class="tag-pill primary tabular nowrap">${effRate.toFixed(2)} ₪/שעה</span>
+          <h2>שכר בסיס ונסיעות</h2>
+          <span class="card-header-meta tabular nowrap">${effRate.toFixed(2)} ₪/שעה</span>
         </div>
 
         <div class="field-group">
@@ -2666,10 +2698,10 @@ function renderSettingsView() {
               <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="10000000" value="${escapeHtml(s.monthlySalary)}" data-setting-input="monthlySalary" />
             </div>
             <div class="field-group">
-              <label class="field-label" for="select-divisor">מכסת שעות חודשית למשרה מלאה</label>
+              <label class="field-label" for="select-divisor">מכסת שעות חודשית</label>
               <select id="select-divisor" class="m3-select" data-setting-input="monthlyHoursDivisor">
-                <option value="182" ${Number(s.monthlyHoursDivisor) === 182 ? 'selected' : ''}>182 שעות (מגזר פרטי — 42ש׳/שבוע)</option>
-                <option value="173.33" ${Math.abs(Number(s.monthlyHoursDivisor) - 173.33) < 0.1 ? 'selected' : ''}>173.33 שעות (מגזר ציבורי — 40ש׳/שבוע)</option>
+                <option value="182" ${Number(s.monthlyHoursDivisor) === 182 ? 'selected' : ''}>182 שעות (42ש׳ בשבוע)</option>
+                <option value="173.33" ${Math.abs(Number(s.monthlyHoursDivisor) - 173.33) < 0.1 ? 'selected' : ''}>173.33 שעות (40ש׳ בשבוע)</option>
                 <option value="186" ${Number(s.monthlyHoursDivisor) === 186 ? 'selected' : ''}>186 שעות (תקן ישן)</option>
               </select>
             </div>
@@ -2683,38 +2715,36 @@ function renderSettingsView() {
 
         ${
           belowMin
-            ? `<div class="error-box" role="alert">שים לב: שכר הבסיס (${effRate.toFixed(2)} ₪/ש׳) נמוך מ${escapeHtml(activeMinWage.label)} (${activeMinWage.hourly.toFixed(2)} ₪/ש׳ · ${activeMinWage.periodLabel}).</div>`
+            ? `<div class="error-box" role="alert">שכר הבסיס (${effRate.toFixed(2)} ₪/ש׳) נמוך מ${escapeHtml(activeMinWage.label)} (${activeMinWage.hourly.toFixed(2)} ₪/ש׳).</div>`
             : ''
         }
 
-        <div class="m3-switch-row">
-          <div>
-            <div class="field-label">הגעה בהסעות החברה כברירת מחדל (סעיף 17)</div>
-            <div class="field-hint">בהסעת חברה אין זכאות לדמי נסיעות או פנסיית נסיעות · ניתן לשנות נקודתית בכל משמרת</div>
-          </div>
+        <div class="m3-switch-row" title="בהסעת חברה אין זכאות לדמי נסיעות; ניתן לשנות נקודתית בכל משמרת">
+          <div class="field-label">הגעה בהסעות החברה כברירת מחדל</div>
           <button type="button" class="m3-switch" role="switch" aria-checked="${s.useCompanyShuttle ? 'true' : 'false'}" data-action="toggle-setting" data-key="useCompanyShuttle" aria-label="הגעה בהסעות החברה"></button>
         </div>
 
-        <div class="field-row-2 ${s.useCompanyShuttle ? 'is-muted-row' : ''}">
-          <div class="field-group">
-            <label class="field-label" for="input-travel-daily">דמי נסיעות ליום עבודה (₪)</label>
-            <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="10000" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
-            <span class="field-hint">${s.useCompanyShuttle ? 'מושהה כברירת מחדל (הסעת חברה פעילה)' : `תקרה יומית: 22.60 ₪ ליום${isSecurity ? ' · 5%+5% פנסיה' : ''}`}</span>
-          </div>
-          <div class="field-group">
-            <label class="field-label" for="input-travel-cap">תקרת נסיעות חודשית (₪, 0 = ללא)</label>
-            <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100000" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
-            <span class="field-hint">למשל מחיר חופשי חודשי</span>
-          </div>
-        </div>
+        ${
+          !s.useCompanyShuttle
+            ? `<div class="field-row-2">
+                <div class="field-group">
+                  <label class="field-label" for="input-travel-daily" title="תקרה יומית: 22.60 ₪ ליום">דמי נסיעות ליום עבודה (₪)</label>
+                  <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="10000" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label" for="input-travel-cap" title="למשל מחיר חופשי חודשי (0 = ללא תקרה)">תקרת נסיעות חודשית (₪)</label>
+                  <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100000" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
+                </div>
+              </div>`
+            : ''
+        }
 
         <details class="m3-accordion" data-accordion-id="set-global-ot" ${isAccordionOpen('set-global-ot', Number(s.globalOvertimePay || 0) > 0) ? 'open' : ''}>
-          <summary>גמול שעות נוספות גלובליות (אופציונלי — סעיף 26)</summary>
+          <summary>גמול שעות נוספות גלובליות (אופציונלי)</summary>
           <div class="m3-accordion-body">
             <div class="field-group" style="margin-bottom:0">
-              <label class="field-label" for="input-global-ot">גמול שעות נוספות גלובלי חודשי (₪ ברוטו, 0 = לפי שעות בפועל)</label>
+              <label class="field-label" for="input-global-ot" title="מתווסף לברוטו ולפנסיה בחודשים עם שעות עבודה בפועל (0 = לפי שעות בפועל)">גמול שעות נוספות גלובלי חודשי (₪ ברוטו)</label>
               <input id="input-global-ot" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="1000000" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
-              <span class="field-hint">רלוונטי רק אם סוכם בכתב על גמול ש"נ גלובלי (סעיף 26). מתווסף לברוטו ולפנסיה (7%/7.5%/6%) בחודשים עם שעות עבודה בפועל.</span>
             </div>
           </div>
         </details>
@@ -2723,25 +2753,17 @@ function renderSettingsView() {
       <!-- Card 2: Workweek, Rest Day & Auto Holidays -->
       <section class="surface-card">
         <div class="card-header">
-          <div>
-            <h2>שבוע עבודה, שבת וחגים</h2>
-            <div class="card-subtitle">תקן שעות נוספות ועיר לזמני כניסה ויציאה</div>
-          </div>
+          <h2>שבוע עבודה, שבת וחגים</h2>
         </div>
 
         <div class="field-group">
           <label class="field-label">מתכונת שבוע העבודה</label>
           <div class="m3-btn-group m3-btn-group-grid-2" role="group">
-            <button type="button" class="m3-btn-group-item ${s.workweekType === '5_days_9h' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days_9h">5 ימים · 9ש׳/יום (42ש׳)</button>
-            <button type="button" class="m3-btn-group-item ${s.workweekType === '5_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days">5 ימים · 8.6/7.6ש׳</button>
-            <button type="button" class="m3-btn-group-item ${s.workweekType === '5_days_40h' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days_40h">ציבורי · 40ש׳</button>
-            <button type="button" class="m3-btn-group-item ${s.workweekType === '6_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="6_days">6 ימים · 42ש׳</button>
+            <button type="button" class="m3-btn-group-item ${s.workweekType === '5_days_9h' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days_9h">5 ימים (9ש׳ ביום, 42ש׳)</button>
+            <button type="button" class="m3-btn-group-item ${s.workweekType === '5_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days">5 ימים (8.6/7.6ש׳)</button>
+            <button type="button" class="m3-btn-group-item ${s.workweekType === '5_days_40h' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="5_days_40h">ציבורי (40ש׳)</button>
+            <button type="button" class="m3-btn-group-item ${s.workweekType === '6_days' ? 'active' : ''}" data-action="setting-set" data-key="workweekType" data-val="6_days">6 ימים (42ש׳)</button>
           </div>
-          ${
-            s.workweekType === '5_days_9h'
-              ? `<span class="field-hint">במשמרת יום רגילה נוספות מהשעה ה-10 (מעל 9ש׳) + נוספות שבועיות מעל 42ש׳ · לילה, שישי וערב חג בתקן 7ש׳.</span>`
-              : ''
-          }
         </div>
 
         ${
@@ -2770,18 +2792,13 @@ function renderSettingsView() {
                 const preview = getUpcomingShabbatPreview(todayYmd, s);
                 return `
           <div class="field-group">
-            <label class="field-label" for="select-israel-city">עיר בישראל (לזמני שבת ו-9 חגים)</label>
+            <label class="field-label" for="select-israel-city" title="שבת קרובה (${formatShortHebDate(preview.fridayYmd)}): כניסה ${preview.entryTime}, יציאה ${preview.exitTime}">עיר לזמני שבת וחגים</label>
             <select id="select-israel-city" class="m3-select" data-setting-input="city">
               ${ISRAEL_CITIES.map(
                 (c) =>
                   `<option value="${c.id}" ${(s.city || 'tel_aviv') === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`,
               ).join('')}
             </select>
-            <span class="field-hint tabular">
-              שבת קרובה (${formatShortHebDate(preview.fridayYmd)}): כניסה <strong><bdi class="ltr-inline">${preview.entryTime}</bdi></strong> · יציאה <strong><bdi class="ltr-inline">${preview.exitTime}</bdi></strong>${
-                isSecurity && s.securityWeekend36h !== false ? ' · באבטחה חל חלון שבת קבוע 36ש׳ (16:00–04:00)' : ''
-              }
-            </span>
           </div>`;
               })()
             : `
@@ -2800,7 +2817,7 @@ function renderSettingsView() {
         <details class="m3-accordion" data-accordion-id="set-shabbat-adv" ${isAccordionOpen('set-shabbat-adv') ? 'open' : ''}>
           <summary>הגדרות שבת וחגים מתקדמות</summary>
           <div class="m3-accordion-body">
-            <div class="field-row-2">
+            <div class="${s.workweekType !== '6_days' ? 'field-row-2' : ''}">
               <div class="field-group">
                 <label class="field-label">יום המנוחה השבועי</label>
                 <div class="m3-btn-group m3-btn-group-grid-3" role="group">
@@ -2809,28 +2826,29 @@ function renderSettingsView() {
                   <button type="button" class="m3-btn-group-item ${s.restDay === 'sunday' ? 'active' : ''}" data-action="setting-set" data-key="restDay" data-val="sunday">ראשון</button>
                 </div>
               </div>
-              <div class="field-group">
-                <label class="field-label" for="select-holiday-eve-hours">תקן ערב חג (5 ימים)</label>
-                <select id="select-holiday-eve-hours" class="m3-select" data-setting-input="holidayEveHours" ${s.workweekType === '6_days' ? 'disabled' : ''}>
-                  <option value="7" ${Number(s.holidayEveHours) !== 8 ? 'selected' : ''}>7 שעות (נפוץ)</option>
-                  <option value="8" ${Number(s.holidayEveHours) === 8 ? 'selected' : ''}>8 שעות (תקרה)</option>
-                </select>
-              </div>
+              ${
+                s.workweekType !== '6_days'
+                  ? `<div class="field-group">
+                      <label class="field-label" for="select-holiday-eve-hours">תקן ערב חג</label>
+                      <select id="select-holiday-eve-hours" class="m3-select" data-setting-input="holidayEveHours">
+                        <option value="7" ${Number(s.holidayEveHours) !== 8 ? 'selected' : ''}>7 שעות (נפוץ)</option>
+                        <option value="8" ${Number(s.holidayEveHours) === 8 ? 'selected' : ''}>8 שעות (תקרה)</option>
+                      </select>
+                    </div>`
+                  : ''
+              }
             </div>
 
             <div class="field-group">
-              <label class="field-label">אופן קביעת זמני שבת וחג</label>
+              <label class="field-label">קביעת זמני שבת וחג</label>
               <div class="m3-btn-group m3-btn-group-grid-2" role="group">
                 <button type="button" class="m3-btn-group-item ${s.shabbatTimeMode !== 'manual' ? 'active' : ''}" data-action="setting-set" data-key="shabbatTimeMode" data-val="auto" id="btn-shabbat-auto">אוטומטי לפי עיר</button>
                 <button type="button" class="m3-btn-group-item ${s.shabbatTimeMode === 'manual' ? 'active' : ''}" data-action="setting-set" data-key="shabbatTimeMode" data-val="manual" id="btn-shabbat-manual">שעה קבועה ידנית</button>
               </div>
             </div>
 
-            <div class="m3-switch-row" style="margin-bottom:0">
-              <div>
-                <div class="field-label">זיהוי אוטומטי של 9 ימי החג הממלכתיים</div>
-                <div class="field-hint">ראש השנה, כיפור, סוכות, פסח, עצמאות ושבועות</div>
-              </div>
+            <div class="m3-switch-row" style="margin-bottom:0" title="ראש השנה, כיפור, סוכות, פסח, עצמאות ושבועות">
+              <div class="field-label">זיהוי אוטומטי של 9 ימי החג הממלכתיים</div>
               <button type="button" class="m3-switch" role="switch" aria-checked="${s.autoDetectHolidays !== false ? 'true' : 'false'}" data-action="toggle-setting" data-key="autoDetectHolidays" aria-label="זיהוי אוטומטי של חגים"></button>
             </div>
           </div>
@@ -2840,15 +2858,12 @@ function renderSettingsView() {
       <!-- Card 3: 2026-2027 Net Salary, Tax Credit Points, Pension & Keren Hishtalmut -->
       <section class="surface-card">
         <div class="card-header">
-          <div>
-            <h2>מסים, פנסיה וקרן השתלמות</h2>
-            <div class="card-subtitle">נקודת זיכוי 2026–2027: ${ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY} ₪/חודש</div>
-          </div>
-          <span class="tag-pill secondary tabular nowrap"><bdi class="ltr-inline">-${formatCurrencyILS(Number(s.creditPoints || 0) * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY)}</bdi>/ח׳</span>
+          <h2>מסים, פנסיה וקרן השתלמות</h2>
+          <span class="card-header-meta tabular nowrap"><bdi class="ltr-inline">-${formatCurrencyILS(Number(s.creditPoints || 0) * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY)}</bdi>/ח׳</span>
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="input-credit-points">נקודות זיכוי ממס הכנסה</label>
+          <label class="field-label" for="input-credit-points" title="שווי נקודת זיכוי: ${ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY} ₪ לחודש">נקודות זיכוי ממס הכנסה</label>
           <div class="chip-row" style="margin-bottom:6px">
             <button type="button" class="m3-chip ${Number(s.creditPoints) === 2.25 ? 'active' : ''}" data-action="setting-set" data-key="creditPoints" data-val="2.25" data-type="number">גבר (2.25)</button>
             <button type="button" class="m3-chip ${Number(s.creditPoints) === 2.75 ? 'active' : ''}" data-action="setting-set" data-key="creditPoints" data-val="2.75" data-type="number">אישה (2.75)</button>
@@ -2858,82 +2873,78 @@ function renderSettingsView() {
           <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="50" value="${escapeHtml(s.creditPoints)}" data-setting-input="creditPoints" />
         </div>
 
-        <div class="m3-switch-row">
-          <div>
-            <div class="field-label">${isSecurity ? 'פנסיה מוגדלת באבטחה (7% עובד · 7.5% מעסיק)' : 'הפרשת חובה לפנסיה (6% עובד · 6.5% מעסיק)'}</div>
-            <div class="field-hint">כולל זיכוי מס 35% לפי סעיף 45א</div>
-          </div>
+        <div class="m3-switch-row" title="כולל זיכוי מס 35% לפי סעיף 45א">
+          <div class="field-label">${isSecurity ? 'פנסיה מוגדלת באבטחה (7% עובד, 7.5% מעסיק)' : 'הפרשת חובה לפנסיה (6% עובד, 6.5% מעסיק)'}</div>
           <button type="button" class="m3-switch" role="switch" aria-checked="${s.enablePension ? 'true' : 'false'}" data-action="toggle-setting" data-key="enablePension" aria-label="הפעל הפרשת פנסיה"></button>
         </div>
 
-        <div class="m3-switch-row" style="margin-bottom:4px">
-          <div>
-            <div class="field-label">קרן השתלמות (${isSecurity ? 'חובה באבטחה · ' : ''}2.5% / 7.5%)</div>
-            <div class="field-hint">${
-              isSecurity && (s.securityKhBaseMode || 'actual_base') === 'actual_base'
-                ? 'סעיף 24: על שכר יסוד בפועל + הבראה (רטרו אחרי חודשיים · זקיפת שווי מעל 15,712 ₪)'
-                : 'תקרה פטורה ממס: 15,712 ₪/חודש'
-            }</div>
-          </div>
+        <div class="m3-switch-row" style="margin-bottom:4px" title="תקרה פטורה ממס: 15,712 ₪ לחודש">
+          <div class="field-label">קרן השתלמות (2.5% עובד, 7.5% מעסיק)</div>
           <button type="button" class="m3-switch" role="switch" aria-checked="${s.enableKerenHishtalmut ? 'true' : 'false'}" data-action="toggle-setting" data-key="enableKerenHishtalmut" aria-label="קרן השתלמות"></button>
         </div>
 
-        <details class="m3-accordion" data-accordion-id="set-pension-adv" ${isAccordionOpen('set-pension-adv') ? 'open' : ''}>
-          <summary>אחוזי הפרשה ובסיס פנסיה / קה"ש</summary>
-          <div class="m3-accordion-body">
-            ${
-              s.enablePension
-                ? `<div class="field-row-2">
-                     <div class="field-group">
-                       <label class="field-label" for="input-pension-pct">אחוז עובד לפנסיה (%)</label>
-                       <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
-                     </div>
-                     ${
-                       isSecurity
-                         ? `<div class="field-group">
-                              <label class="field-label" for="select-security-kh-base">בסיס קה"ש (אבטחה)</label>
-                              <select id="select-security-kh-base" class="m3-select" data-setting-input="securityKhBaseMode" ${!s.enableKerenHishtalmut ? 'disabled' : ''}>
-                                <option value="actual_base" ${(s.securityKhBaseMode || 'actual_base') === 'actual_base' ? 'selected' : ''}>יסוד בפועל + הבראה (הסכם · סעיף 24)</option>
-                                <option value="min_wage" ${s.securityKhBaseMode === 'min_wage' ? 'selected' : ''}>מינימום 35.40 ₪ + הבראה (צו 2022)</option>
-                              </select>
-                            </div>`
-                         : `<div class="field-group">
-                              <label class="field-label" for="select-pension-base">שכר קובע לפנסיה</label>
-                              <select id="select-pension-base" class="m3-select" data-setting-input="pensionBaseMode">
-                                <option value="regular_base" ${s.pensionBaseMode === 'regular_base' ? 'selected' : ''}>שעות רגילות בלבד (חוק)</option>
-                                <option value="all_work" ${s.pensionBaseMode === 'all_work' ? 'selected' : ''}>כלל שכר עבודה</option>
-                              </select>
-                            </div>`
-                     }
-                   </div>`
-                : ''
-            }
-            ${
-              s.enableKerenHishtalmut
-                ? `<div class="m3-switch-row" style="margin-bottom:0">
-                     <div>
-                       <div class="field-label">הגבל הפרשה לתקרה הפטורה (15,712 ₪)</div>
-                       <div class="field-hint">מעבר לכך תיזקף הטבת מס (זקיפת שווי)</div>
-                     </div>
-                     <button type="button" class="m3-switch" role="switch" aria-checked="${s.khCapToExempt ? 'true' : 'false'}" data-action="toggle-setting" data-key="khCapToExempt" aria-label="הגבלת קה״ש לתקרה הפטורה"></button>
-                   </div>`
-                : ''
-            }
-          </div>
-        </details>
+        ${
+          s.enablePension || s.enableKerenHishtalmut
+            ? `<details class="m3-accordion" data-accordion-id="set-pension-adv" ${isAccordionOpen('set-pension-adv') ? 'open' : ''}>
+                <summary>אחוזי הפרשה ובסיס פנסיה וקה"ש</summary>
+                <div class="m3-accordion-body">
+                  ${
+                    s.enablePension || (isSecurity && s.enableKerenHishtalmut)
+                      ? `<div class="${s.enablePension && (!isSecurity || s.enableKerenHishtalmut) ? 'field-row-2' : ''}">
+                           ${
+                             s.enablePension
+                               ? `<div class="field-group">
+                                    <label class="field-label" for="input-pension-pct">אחוז עובד לפנסיה (%)</label>
+                                    <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
+                                  </div>`
+                               : ''
+                           }
+                           ${
+                             isSecurity
+                               ? s.enableKerenHishtalmut
+                                 ? `<div class="field-group">
+                                      <label class="field-label" for="select-security-kh-base">בסיס קה"ש (אבטחה)</label>
+                                      <select id="select-security-kh-base" class="m3-select" data-setting-input="securityKhBaseMode">
+                                        <option value="actual_base" ${(s.securityKhBaseMode || 'actual_base') === 'actual_base' ? 'selected' : ''}>יסוד בפועל + הבראה (הסכם)</option>
+                                        <option value="min_wage" ${s.securityKhBaseMode === 'min_wage' ? 'selected' : ''}>מינימום 35.40 ₪ + הבראה (צו 2022)</option>
+                                      </select>
+                                    </div>`
+                                 : ''
+                               : s.enablePension
+                                 ? `<div class="field-group">
+                                      <label class="field-label" for="select-pension-base">שכר קובע לפנסיה</label>
+                                      <select id="select-pension-base" class="m3-select" data-setting-input="pensionBaseMode">
+                                        <option value="regular_base" ${s.pensionBaseMode === 'regular_base' ? 'selected' : ''}>שעות רגילות בלבד (חוק)</option>
+                                        <option value="all_work" ${s.pensionBaseMode === 'all_work' ? 'selected' : ''}>כלל שכר עבודה</option>
+                                      </select>
+                                    </div>`
+                                 : ''
+                           }
+                         </div>`
+                      : ''
+                  }
+                  ${
+                    s.enableKerenHishtalmut
+                      ? `<div class="m3-switch-row" style="margin-bottom:0" title="מעבר לתקרה תיזקף הטבת מס (זקיפת שווי)">
+                           <div class="field-label">הגבל הפרשה לתקרה הפטורה (15,712 ₪)</div>
+                           <button type="button" class="m3-switch" role="switch" aria-checked="${s.khCapToExempt ? 'true' : 'false'}" data-action="toggle-setting" data-key="khCapToExempt" aria-label="הגבלת קה״ש לתקרה הפטורה"></button>
+                         </div>`
+                      : ''
+                  }
+                </div>
+              </details>`
+            : ''
+        }
       </section>
 
       <!-- Card 4: Appearance, Templates, Backup & Cloud -->
       <section class="surface-card">
         <div class="card-header">
-          <div>
-            <h2>עיצוב, גיבוי, תבניות וענן</h2>
-            <div class="card-subtitle">פלטת צבעים, גיבוי JSON מלא, תבניות אישיות וחיבור Firebase</div>
-          </div>
+          <h2>עיצוב, גיבוי וסנכרון ענן</h2>
         </div>
 
         <div class="field-group">
-          <label class="field-label">פלטת צבעים (Material 3 Expressive)</label>
+          <label class="field-label">פלטת צבעים</label>
           <div class="palette-grid">
             ${PALETTES.map(
               (p) => `
@@ -2949,8 +2960,8 @@ function renderSettingsView() {
 
         <div class="chip-row" style="margin-bottom:12px">
           <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-auth" data-mode="${state.firebaseSource === 'env' ? (state.user ? 'account' : 'login') : 'config'}">
-            <span class="icon">${ICONS.firebase}</span>
-            <span>${state.firebaseSource === 'env' ? (state.user ? 'חשבון Firebase' : 'התחבר עם Google') : 'הגדרת Firebase'}</span>
+            <span class="icon">${state.firebaseReady && !state.user ? ICONS.google : ICONS.cloud}</span>
+            <span>${state.firebaseSource === 'env' ? (state.user ? 'חשבון ענן' : 'התחבר עם Google') : 'הגדר סנכרון ענן'}</span>
           </button>
           <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="toggle-theme">
             <span class="icon">${s.colorScheme === 'dark' ? ICONS.sun : ICONS.moon}</span>
@@ -2958,11 +2969,11 @@ function renderSettingsView() {
           </button>
           <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-json-backup">
             <span class="icon">${ICONS.download}</span>
-            <span>גיבוי JSON</span>
+            <span>ייצוא קובץ גיבוי</span>
           </button>
           <label class="m3-btn m3-btn-outlined m3-btn-sm" style="cursor:pointer">
             <span class="icon">${ICONS.upload}</span>
-            <span>שחזור JSON</span>
+            <span>שחזור מגיבוי</span>
             <input type="file" accept=".json,application/json" id="input-json-restore" class="sr-only" />
           </label>
           <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="load-samples">טען דוגמה</button>
@@ -2977,7 +2988,7 @@ function renderSettingsView() {
                     .map(
                       (tpl) => `
                     <span class="template-chip-wrap">
-                      <span class="m3-chip active">${escapeHtml(tpl.name)} · <bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi></span>
+                      <span class="m3-chip active">${escapeHtml(tpl.name)} <bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi></span>
                       <button type="button" class="template-chip-del" data-action="delete-custom-template" data-id="${escapeHtml(tpl.id)}" aria-label="מחק תבנית ${escapeHtml(tpl.name)}">×</button>
                     </span>`,
                     )
@@ -2988,7 +2999,7 @@ function renderSettingsView() {
         }
 
         <details class="m3-accordion" data-accordion-id="set-breaks-adv" ${isAccordionOpen('set-breaks-adv') ? 'open' : ''}>
-          <summary>הגדרות הפסקות, תוספת לילה וחוק 8 שעות</summary>
+          <summary>הפסקות, תוספת לילה וחוק 8 שעות</summary>
           <div class="m3-accordion-body">
             <div class="field-row-2">
               <div class="field-group">
@@ -3001,37 +3012,25 @@ function renderSettingsView() {
               </div>
             </div>
 
-            <div class="m3-switch-row">
-              <div>
-                <div class="field-label">הפסקה בתשלום כברירת מחדל</div>
-                <div class="field-hint">${isSecurity ? 'מומלץ באבטחה כשאין אפשרות לעזוב עמדה' : 'כאשר המעסיק משלם על ההפסקה'}</div>
-              </div>
+            <div class="m3-switch-row" title="${isSecurity ? 'מומלץ באבטחה כשאין אפשרות לעזוב עמדה' : 'כאשר המעסיק משלם על ההפסקה'}">
+              <div class="field-label">הפסקה בתשלום כברירת מחדל</div>
               <button type="button" class="m3-switch" role="switch" aria-checked="${s.breakPaid ? 'true' : 'false'}" data-action="toggle-setting" data-key="breakPaid" aria-label="הפסקה בתשלום"></button>
             </div>
 
-            <div class="m3-switch-row">
-              <div>
-                <div class="field-label">חוק 8 שעות מנוחה בין משמרות</div>
-                <div class="field-hint">פחות מ-8ש׳ הפסקה מאוחד לשעות נוספות</div>
-              </div>
+            <div class="m3-switch-row" title="פחות מ-8 שעות מנוחה בין משמרות מאוחד לשעות נוספות">
+              <div class="field-label">חוק 8 שעות מנוחה בין משמרות</div>
               <button type="button" class="m3-switch" role="switch" aria-checked="${s.enforce8hRestRule ? 'true' : 'false'}" data-action="toggle-setting" data-key="enforce8hRestRule" aria-label="חוק 8 שעות מנוחה"></button>
             </div>
 
-            <div class="m3-switch-row" style="margin-bottom:${!isSecurity ? '8px' : '0'}">
-              <div>
-                <div class="field-label">ניכוי הפסקה אוטומטי (30 דק׳) מעל 6 שעות</div>
-                <div class="field-hint">${isSecurity ? 'מומלץ כבוי באבטחה' : 'כשלא הוזנה הפסקה ידנית'}</div>
-              </div>
+            <div class="m3-switch-row" style="margin-bottom:${!isSecurity ? '8px' : '0'}" title="${isSecurity ? 'מומלץ כבוי באבטחה' : 'כשלא הוזנה הפסקה ידנית'}">
+              <div class="field-label">ניכוי הפסקה אוטומטי (30 דק׳) מעל 6 שעות</div>
               <button type="button" class="m3-switch" role="switch" aria-checked="${s.autoBreakOver6h ? 'true' : 'false'}" data-action="toggle-setting" data-key="autoBreakOver6h" aria-label="ניכוי הפסקה אוטומטי"></button>
             </div>
 
             ${
               !isSecurity
-                ? `<div class="m3-switch-row" style="margin-bottom:0">
-                     <div>
-                       <div class="field-label">עבודת כפיים (התראת הפסקה מעל 6 ש׳)</div>
-                       <div class="field-hint">שאינה כפיים: התראה מעל 9 ש׳ (5 ימים) או 8 ש׳ (6 ימים)</div>
-                     </div>
+                ? `<div class="m3-switch-row" style="margin-bottom:0" title="עבודת כפיים: התראה מעל 6 ש׳; שאינה כפיים: מעל 9 ש׳ (5 ימים) או 8 ש׳ (6 ימים)">
+                     <div class="field-label">עבודת כפיים</div>
                      <button type="button" class="m3-switch" role="switch" aria-checked="${s.isManualLabor ? 'true' : 'false'}" data-action="toggle-setting" data-key="isManualLabor" aria-label="עבודת כפיים"></button>
                    </div>`
                 : ''
@@ -3077,7 +3076,7 @@ function renderConfirmModal(m, rerenderClass) {
             <span class="icon">${ICONS.close}</span>
           </button>
         </div>
-        <p id="confirm-modal-desc" class="card-subtitle" style="font-size:0.94rem;margin-bottom:18px;line-height:1.55">${escapeHtml(m.message)}</p>
+        <p id="confirm-modal-desc" class="modal-body-text">${escapeHtml(m.message)}</p>
         <div class="modal-actions">
           <button type="button" class="m3-btn m3-btn-outlined" data-action="close-modal">ביטול</button>
           <button type="button" class="m3-btn ${m.tone === 'primary' ? 'm3-btn-filled' : 'm3-btn-danger'}" data-action="confirm-modal-ok" id="btn-confirm-ok">
@@ -3107,8 +3106,8 @@ function renderShiftHolidayCallout(shift) {
         : ` עד צאת החג (<bdi class="ltr-inline">${z.exitTime}</bdi>${locSuffix})`;
       blocks.push(`
         <div class="holiday-callout statutory">
-          <span class="icon">${ICONS.sparkles}</span>
-          <span>זוהה חג שבתון בחוק: <strong>${escapeHtml(info.name)}</strong> — תעריף 150%/175%/200%${endText}!</span>
+          <span class="icon">${ICONS.today}</span>
+          <span>זוהה חג שבתון בחוק: <strong>${escapeHtml(info.name)}</strong> — תעריף 150%/175%/200%${endText}</span>
         </div>`);
     } else if (info.kind === 'holiday_eve') {
       const eveHours =
@@ -3121,8 +3120,8 @@ function renderShiftHolidayCallout(shift) {
               : 7;
       blocks.push(`
         <div class="holiday-callout eve">
-          <span class="icon">${ICONS.sparkles}</span>
-          <span>זוהה ערב חג בחוק: <strong>${escapeHtml(info.name)}</strong> — תקן יום מקוצר (${eveHours}ש׳) + 150% מכניסת החג (<bdi class="ltr-inline">${z.entryTime}</bdi>${locSuffix}).</span>
+          <span class="icon">${ICONS.today}</span>
+          <span>זוהה ערב חג בחוק: <strong>${escapeHtml(info.name)}</strong> — תקן יום מקוצר (${eveHours}ש׳) ו-150% מכניסת החג (<bdi class="ltr-inline">${z.entryTime}</bdi>${locSuffix}).</span>
         </div>`);
     } else if (info.kind === 'non_statutory') {
       blocks.push(`
@@ -3146,7 +3145,7 @@ function renderShiftHolidayCallout(shift) {
         blocks.push(`
           <div class="holiday-callout eve">
             <span class="icon">${ICONS.shield}</span>
-            <span>צו הרחבה אבטחה (36 שעות): תקן ערב מנוחה <strong>7 שעות</strong> · שעות החל מ-<strong><bdi class="ltr-inline">16:00</bdi></strong> מחושבות אוטומטית ב-<bdi class="ltr-inline">150%+</bdi> (ללא תלות בשקיעה).</span>
+            <span>צו הרחבה אבטחה (36 שעות): תקן ערב מנוחה <strong>7 שעות</strong>, שעות החל מ-<strong><bdi class="ltr-inline">16:00</bdi></strong> מחושבות אוטומטית ב-<bdi class="ltr-inline">150%+</bdi> (ללא תלות בשקיעה).</span>
           </div>`);
       } else if (dayOfWeek === restDow && info?.kind !== 'holiday') {
         blocks.push(`
@@ -3166,7 +3165,7 @@ function renderShiftHolidayCallout(shift) {
         blocks.push(`
           <div class="holiday-callout eve">
             <span class="icon">${ICONS.sun}</span>
-            <span>ערב ${restLabel}: תקן <strong>7 שעות</strong> (סעיף 2 לחוק) · כניסת ${restLabel}${locSuffix} בתאריך זה: <strong><bdi class="ltr-inline">${z.entryTime}</bdi></strong> (<bdi class="ltr-inline">150%+</bdi>).</span>
+            <span>ערב ${restLabel}: תקן <strong>7 שעות</strong>, כניסת ${restLabel}${locSuffix} בתאריך זה: <strong><bdi class="ltr-inline">${z.entryTime}</bdi></strong> (<bdi class="ltr-inline">150%+</bdi>).</span>
           </div>`);
       } else if (dayOfWeek === restDow && info?.kind !== 'holiday') {
         blocks.push(`
@@ -3226,13 +3225,11 @@ function renderShiftModal(shift, rerenderClass) {
     Number(shift.breakMinutes || 0) !== Number(norm.defaultBreakMinutes || 0) ||
     Boolean(shift.breakPaid) !== Boolean(norm.breakPaid);
 
-  const noteLen = String(shift.note || '').length;
-
   return `
     <div class="modal-backdrop ${rerenderClass}" data-action="close-modal-backdrop">
       <div class="modal-sheet ${rerenderClass}" role="dialog" aria-modal="true" aria-labelledby="shift-modal-title">
         <div class="modal-header">
-          <h2 id="shift-modal-title">${isEdit ? 'עריכת רישום משמרת' : 'הוספת משמרת / היעדרות'}</h2>
+          <h2 id="shift-modal-title">${isEdit ? 'עריכת משמרת' : 'הוספת משמרת'}</h2>
           <button type="button" class="icon-btn" data-action="close-modal" aria-label="סגור">
             <span class="icon">${ICONS.close}</span>
           </button>
@@ -3244,7 +3241,7 @@ function renderShiftModal(shift, rerenderClass) {
           <!-- Entry Type Selector (Work vs Paid Leave) -->
           <div class="field-group">
             <span class="field-label">סוג יום</span>
-            <div class="m3-btn-group m3-btn-group-grid-5" role="group" aria-label="בחירת סוג רישום">
+            <div class="m3-btn-group m3-btn-group-grid-5" role="group" aria-label="בחירת סוג יום">
               ${Object.values(ENTRY_TYPES)
                 .map(
                   (et) => `
@@ -3318,25 +3315,21 @@ function renderShiftModal(shift, rerenderClass) {
               <input id="shift-start" class="m3-input tabular" type="time" required value="${escapeHtml(shift.startTime)}" data-shift-field="startTime" />
             </div>
             <div class="field-group">
-              <label class="field-label" for="shift-end">שעת סיום (תומך במעבר חצות)</label>
+              <label class="field-label" for="shift-end" title="תומך במשמרת העוברת חצות">שעת סיום</label>
               <input id="shift-end" class="m3-input tabular" type="time" required value="${escapeHtml(shift.endTime)}" data-shift-field="endTime" />
             </div>
           </div>`
               : !isMiluim
                 ? `
           <div class="field-group">
-            <label class="field-label" for="shift-paid-hours">שעות משולמות ליום (תקן יום עבודה)</label>
+            <label class="field-label" for="shift-paid-hours">שעות משולמות ליום</label>
             <input id="shift-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" required value="${escapeHtml(shift.paidHours ?? getDefaultLeaveDayHours(norm))}" data-shift-field="paidHours" />
-            <span class="field-hint">ברירת מחדל: ${getDefaultLeaveDayHours(norm)} שעות לפי מתכונת העבודה שלך.</span>
           </div>`
                 : ''
           }
 
           <div class="field-group">
-            <label class="field-label" for="shift-note">
-              <span>הערה (אופציונלי)</span>
-              <span class="field-hint tabular" id="shift-note-counter">${noteLen}/1000</span>
-            </label>
+            <label class="field-label" for="shift-note">הערה (אופציונלי)</label>
             <input id="shift-note" class="m3-input" type="text" maxlength="1000" placeholder="${isSecurity ? 'למשל: עמדת שער ראשי, סיור, מטווח, החלפה...' : 'למשל: משמרת צהריים, כוננות, החלפה...'}" value="${escapeHtml(shift.note || '')}" data-shift-field="note" />
           </div>
 
@@ -3344,7 +3337,7 @@ function renderShiftModal(shift, rerenderClass) {
             isWork
               ? `
           <details class="m3-accordion" style="margin-bottom:14px" ${hasShiftOverrides ? 'open' : ''}>
-            <summary>אפשרויות נוספות (הפסקה, שכר שונה, הסעה, סיווג יום, תבנית ומועדפת)</summary>
+            <summary>אפשרויות נוספות (הפסקה, שכר שונה, הסעה, תעריף יום, תבנית ומועדפת)</summary>
             <div class="m3-accordion-body">
               <div class="field-row-2">
                 <div class="field-group">
@@ -3408,8 +3401,8 @@ function renderShiftModal(shift, rerenderClass) {
               </div>
 
               <div class="field-group">
-                <label class="field-label">סיווג יום</label>
-                <div class="m3-btn-group m3-btn-group-grid-5" role="group" aria-label="סיווג יום המשמרת">
+                <label class="field-label">תעריף יום</label>
+                <div class="m3-btn-group m3-btn-group-grid-5" role="group" aria-label="תעריף יום המשמרת">
                   ${[
                     { id: 'regular', label: 'אוטומטי' },
                     { id: 'holiday_eve', label: 'ערב חג' },
@@ -3506,14 +3499,14 @@ function renderShiftPreviewInner(preview) {
   return `
     <div class="modal-preview-top">
       <div>
-        <div style="font-size:0.8rem;font-weight:700;opacity:0.82">חישוב צפוי לרישום זה</div>
-        <div class="tabular" style="font-size:0.86rem;font-weight:600">
+        <div style="font-size:0.8rem;font-weight:700;opacity:0.82">חישוב צפוי למשמרת</div>
+        <div class="inline-meta tabular" style="font-size:0.86rem;font-weight:600">
           ${
             et === 'miluim'
-              ? 'יום מילואים · מאריך את חלון המועדפת ביום אחד'
+              ? '<span>יום מילואים (מאריך את חלון המועדפת ביום אחד)</span>'
               : et !== 'work'
-                ? `${formatMinutesToHM(preview.netMinutes)} שעות משולמות · ${preview.baseHourlyRate.toFixed(2)} ₪/ש׳`
-                : `${formatMinutesToHM(preview.netMinutes)} שעות נטו · תקן יומי ${(preview.activeThresholdMin / 60).toFixed(1)} ש׳ · ${preview.baseHourlyRate.toFixed(2)} ₪/ש׳`
+                ? `<span>${formatMinutesToHM(preview.netMinutes)} שעות משולמות</span><span>${preview.baseHourlyRate.toFixed(2)} ₪/ש׳</span>`
+                : `<span>${formatMinutesToHM(preview.netMinutes)} שעות נטו</span><span>תקן ${(preview.activeThresholdMin / 60).toFixed(1)} ש׳</span><span>${preview.baseHourlyRate.toFixed(2)} ₪/ש׳</span>`
           }
         </div>
       </div>
@@ -3537,7 +3530,7 @@ function renderAuthModal(mode, rerenderClass) {
       <div class="modal-backdrop ${rerenderClass}" data-action="close-modal-backdrop">
         <div class="modal-sheet ${rerenderClass}" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
           <div class="modal-header">
-            <h2 id="auth-modal-title">חשבון Firebase מחובר</h2>
+            <h2 id="auth-modal-title">חשבון מסונכרן לענן</h2>
             <button type="button" class="icon-btn" data-action="close-modal" aria-label="סגור"><span class="icon">${ICONS.close}</span></button>
           </div>
 
@@ -3546,16 +3539,16 @@ function renderAuthModal(mode, rerenderClass) {
               ${safePhoto ? `<img src="${escapeHtml(safePhoto)}" alt="" referrerpolicy="no-referrer" />` : escapeHtml((u.displayName || u.email || 'U').charAt(0).toUpperCase())}
             </span>
             <div>
-              <div style="font-weight:800;font-size:1.05rem">${escapeHtml(u.displayName || 'משתמש Firebase')}</div>
+              <div style="font-weight:800;font-size:1.05rem">${escapeHtml(u.displayName || 'משתמש מחובר')}</div>
               <div style="font-size:0.86rem;color:var(--md-on-surface-variant)">${escapeHtml(u.email || '')}</div>
-              <div class="auth-chip-status" style="margin-top:4px"><span class="status-dot online"></span>פרויקט: ${escapeHtml(config?.projectId || '')}</div>
+              <div class="auth-chip-status" style="margin-top:4px"><span class="status-dot online"></span>סנכרון ענן פעיל</div>
             </div>
           </div>
 
-          <p class="card-subtitle">כל המשמרות והגדרות השכר שלך נשמרות אוטומטית ובזמן אמת ב-Cloud Firestore ומאובטחות לחשבונך בלבד.</p>
+          <p class="modal-body-text">כל המשמרות והגדרות השכר שלך נשמרות אוטומטית בענן ומאובטחות לחשבונך בלבד.</p>
 
           <div class="modal-actions" style="justify-content:${source === 'env' ? 'flex-end' : 'space-between'}">
-            ${source === 'env' ? '' : '<button type="button" class="m3-btn m3-btn-outlined" data-action="auth-switch-mode" data-mode="config">הגדרות פרויקט</button>'}
+            ${source === 'env' ? '' : '<button type="button" class="m3-btn m3-btn-outlined" data-action="auth-switch-mode" data-mode="config">הגדרות חיבור ענן</button>'}
             <button type="button" class="m3-btn m3-btn-danger" data-action="firebase-logout">
               <span class="icon">${ICONS.logout}</span>
               <span>התנתק</span>
@@ -3573,7 +3566,7 @@ function renderAuthModal(mode, rerenderClass) {
     <div class="modal-backdrop ${rerenderClass}" data-action="close-modal-backdrop">
       <div class="modal-sheet ${rerenderClass}" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
         <div class="modal-header">
-          <h2 id="auth-modal-title">${effectiveMode === 'config' ? 'הגדרת חיבור Firebase' : 'התחברות עם Google'}</h2>
+          <h2 id="auth-modal-title">${effectiveMode === 'config' ? 'הגדרת סנכרון ענן' : 'התחברות עם Google'}</h2>
           <button type="button" class="icon-btn" data-action="close-modal" aria-label="סגור"><span class="icon">${ICONS.close}</span></button>
         </div>
 
@@ -3583,7 +3576,7 @@ function renderAuthModal(mode, rerenderClass) {
             : `
           <div class="m3-btn-group m3-btn-group-grid-2" style="width:100%;margin-bottom:16px">
             <button type="button" class="m3-btn-group-item ${effectiveMode === 'login' ? 'active' : ''}" data-action="auth-switch-mode" data-mode="login">התחברות</button>
-            <button type="button" class="m3-btn-group-item ${effectiveMode === 'config' ? 'active' : ''}" data-action="auth-switch-mode" data-mode="config">חיבור פרויקט</button>
+            <button type="button" class="m3-btn-group-item ${effectiveMode === 'config' ? 'active' : ''}" data-action="auth-switch-mode" data-mode="config">הגדרת חיבור</button>
           </div>`
         }
 
@@ -3593,42 +3586,41 @@ function renderAuthModal(mode, rerenderClass) {
         ${
           effectiveMode === 'config'
             ? `
-          <p class="card-subtitle" style="margin-bottom:12px">
-            העתק את אובייקט <code>firebaseConfig</code> מ-<strong>Firebase Console → Project Settings → Your apps</strong> והדבק כאן (אפשר גם להגדיר בקובץ <code>.env</code>).
+          <p class="modal-body-text">
+            הדבק את פרטי החיבור לשירות הענן כדי להפעיל גיבוי וסנכרון בין מכשירים.
           </p>
           <form id="firebase-config-form">
             <div class="field-group">
-              <label class="field-label" for="firebase-config-textarea">אובייקט firebaseConfig (JSON או JS)</label>
+              <label class="field-label" for="firebase-config-textarea">פרטי חיבור לשירות הענן</label>
               <textarea id="firebase-config-textarea" class="m3-textarea" placeholder='{\n  "apiKey": "AIza...",\n  "authDomain": "my-app.firebaseapp.com",\n  "projectId": "my-app",\n  "appId": "1:123:web:abc"\n}'>${escapeHtml(textareaValue)}</textarea>
-              <span class="field-hint">ודא שהפעלת ב-Firebase Console את <strong>Authentication → Google</strong> ואת <strong>Cloud Firestore</strong>.</span>
             </div>
             <div class="modal-actions" style="justify-content:space-between">
               ${
                 source === 'runtime'
-                  ? `<button type="button" class="m3-btn m3-btn-danger m3-btn-sm" data-action="clear-firebase-config">נתק הגדרות</button>`
+                  ? `<button type="button" class="m3-btn m3-btn-danger m3-btn-sm" data-action="clear-firebase-config">${state.confirmClearConfig ? 'לחץ שוב לאישור ניתוק' : 'נתק סנכרון ענן'}</button>`
                   : `<span></span>`
               }
-              <button type="submit" class="m3-btn m3-btn-filled">שמור וחבר ל-Firebase</button>
+              <button type="submit" class="m3-btn m3-btn-filled">שמור וחבר לענן</button>
             </div>
           </form>
         `
             : !state.firebaseReady
               ? `
           <div class="insight-banner warning" style="margin-bottom:14px">
-            <span class="icon">${ICONS.firebase}</span>
+            <span class="icon">${ICONS.cloud}</span>
             <div>
-              <strong>פרויקט Firebase טרם הוגדר</strong>
-              <span>כדי להתחבר ולסנכרן משמרות לענן, הדבק את פרטי הפרויקט שלך בלשונית "חיבור פרויקט" (או בקובץ <code>.env</code>). בינתיים האתר עובד במלואו בשמירה מקומית!</span>
+              <strong>סנכרון הענן טרם הוגדר</strong>
+              <span>כדי לסנכרן משמרות בין מכשירים, הגדר חיבור לענן בלשונית "הגדרת חיבור". בינתיים האפליקציה פועלת במלואה בשמירה מקומית.</span>
             </div>
           </div>
           <button type="button" class="m3-btn m3-btn-filled" style="width:100%" data-action="auth-switch-mode" data-mode="config">
-            <span class="icon">${ICONS.firebase}</span>
-            <span>הגדר פרטי פרויקט Firebase עכשיו</span>
+            <span class="icon">${ICONS.cloud}</span>
+            <span>הגדר סנכרון ענן</span>
           </button>
         `
               : `
-          <p class="card-subtitle" style="margin-bottom:18px;font-size:0.92rem">
-            התחבר באמצעות חשבון Google כדי לשמור ולסנכרן אוטומטית את כל המשמרות, שכר הבסיס והגדרות המס שלך ב-Firebase מכל מכשיר.
+          <p class="modal-body-text">
+            התחבר באמצעות חשבון Google כדי לשמור ולסנכרן אוטומטית את המשמרות וההגדרות שלך מכל מכשיר.
           </p>
 
           <button type="button" class="m3-btn m3-btn-filled" style="width:100%;height:50px;font-size:0.98rem" data-action="firebase-google-login" ${state.authBusy ? 'disabled' : ''}>
@@ -3661,6 +3653,7 @@ function renderLazyErrorOrLoading(tabKey, icon, loadingText) {
 
 function render() {
   applyThemeAttributes();
+  syncStateToUrl();
 
   const root = document.getElementById('app');
   const existingModalSheet = root.querySelector('.modal-sheet');
@@ -3713,8 +3706,8 @@ function render() {
     viewHtml = `
       <div class="lazy-loading-box" style="flex-direction:column;gap:12px">
         <span class="icon">${ICONS.warning}</span>
-        <span>אירעה שגיאה בהצגת הלשונית. נסה שוב או חזור ללוח השכר.</span>
-        <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="set-tab" data-tab="dashboard">חזרה ללוח השכר</button>
+        <span>אירעה שגיאה בהצגת הלשונית. נסה שוב או חזור למסך משמרות.</span>
+        <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="set-tab" data-tab="dashboard">חזרה למשמרות</button>
       </div>
     `;
   }
@@ -3728,17 +3721,6 @@ function render() {
         ${viewHtml}
       </main>
     </div>
-
-    ${
-      state.tab === 'dashboard'
-        ? `<div class="mobile-fab-wrap">
-            <button type="button" class="m3-fab" data-action="open-add-shift" id="fab-add-shift" aria-label="הוסף משמרת חדשה">
-              <span class="icon icon-lg">${ICONS.add}</span>
-              <span>הוסף משמרת</span>
-            </button>
-          </div>`
-        : ''
-    }
 
     ${renderModal(wasModalOpen)}
   `;
@@ -3904,12 +3886,25 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    case 'step-annual-year': {
+      const delta = Number(target.dataset.delta || 0);
+      state.annualYear = Math.min(2050, Math.max(2020, state.annualYear + delta));
+      render();
+      break;
+    }
+
+    case 'show-more-shifts':
+      state.visibleShiftsCount += SHIFT_LIST_PAGE_SIZE;
+      render();
+      break;
+
     case 'jump-to-month': {
       const yr = Number(target.dataset.year);
       const mo = Number(target.dataset.month);
       if (Number.isInteger(yr) && Number.isInteger(mo) && mo >= 1 && mo <= 12) {
         state.viewYear = yr;
         state.viewMonth = mo;
+        state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
         state.tab = 'dashboard';
         render();
       }
@@ -3967,6 +3962,7 @@ document.addEventListener('click', async (e) => {
     case 'reset-shift-filters':
       state.filter = 'all';
       state.shiftSearch = '';
+      state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
       render();
       break;
 
@@ -3985,6 +3981,7 @@ document.addEventListener('click', async (e) => {
       state.viewYear = today.year;
       state.viewMonth = today.month;
       state.holidayGuideYear = today.year;
+      state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
       render();
       break;
     }
@@ -3996,6 +3993,7 @@ document.addEventListener('click', async (e) => {
         state.viewYear -= 1;
         state.holidayGuideYear = state.viewYear;
       }
+      state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
       render();
       break;
 
@@ -4006,6 +4004,7 @@ document.addEventListener('click', async (e) => {
         state.viewYear += 1;
         state.holidayGuideYear = state.viewYear;
       }
+      state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
       render();
       break;
 
@@ -4027,20 +4026,13 @@ document.addEventListener('click', async (e) => {
 
     case 'set-filter':
       state.filter = target.dataset.filter;
+      state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
       render();
       break;
 
     case 'toggle-theme':
       await persistSettings({ colorScheme: state.settings.colorScheme === 'dark' ? 'light' : 'dark' });
       break;
-
-    case 'cycle-palette': {
-      const idx = PALETTES.findIndex((p) => p.id === state.settings.themePalette);
-      const next = PALETTES[(idx + 1) % PALETTES.length];
-      await persistSettings({ themePalette: next.id });
-      showToast(`פלטת צבעים: ${next.name}`);
-      break;
-    }
 
     case 'open-add-shift':
       openShiftModal(null);
@@ -4469,6 +4461,7 @@ document.addEventListener('click', async (e) => {
     case 'auth-switch-mode':
       state.authError = '';
       state.authMessage = '';
+      state.confirmClearConfig = false;
       state.modal = { type: 'auth', mode: target.dataset.mode };
       render();
       break;
@@ -4480,7 +4473,7 @@ document.addEventListener('click', async (e) => {
       try {
         await loginWithGoogle();
         closeModal();
-        showToast('התחברת בהצלחה עם Google!');
+        showToast('התחברת בהצלחה עם Google');
       } catch (err) {
         state.authError = translateFirebaseError(err);
       } finally {
@@ -4502,21 +4495,19 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'clear-firebase-config':
-      openConfirmModal({
-        title: 'ניתוק הגדרות Firebase',
-        message: 'האם להסיר את הגדרות חיבור ה-Firebase ולעבור לעבודה מקומית?',
-        confirmLabel: 'נתק ועבור למקומי',
-        tone: 'danger',
-        onConfirm: async () => {
-          try {
-            await clearRuntimeConfig();
-            state.authMessage = 'הגדרות ה-Firebase הוסרו. האתר עבר למצב מקומי.';
-            bindFirebaseAuth();
-          } catch (err) {
-            showToast(translateFirebaseError(err));
-          }
-        },
-      });
+      if (!state.confirmClearConfig) {
+        state.confirmClearConfig = true;
+        render();
+        break;
+      }
+      state.confirmClearConfig = false;
+      try {
+        await clearRuntimeConfig();
+        state.authMessage = 'סנכרון הענן הוסר. האתר עבר למצב מקומי.';
+        bindFirebaseAuth();
+      } catch (err) {
+        showToast(translateFirebaseError(err));
+      }
       break;
   }
 });
@@ -4529,6 +4520,7 @@ document.addEventListener('input', (e) => {
   if (el.dataset?.actionInput === 'shift-search') {
     const cursorPos = el.selectionStart;
     state.shiftSearch = el.value;
+    state.visibleShiftsCount = SHIFT_LIST_PAGE_SIZE;
     render();
     const nextInp = document.getElementById('shift-search-input');
     if (nextInp) {
@@ -4570,8 +4562,6 @@ document.addEventListener('input', (e) => {
           : Number(el.value)
         : el.value;
     if (shiftField === 'note') {
-      const counter = document.getElementById('shift-note-counter');
-      if (counter) counter.textContent = `${String(el.value || '').length}/1000`;
       return;
     }
     updateShiftPreviewLive();
@@ -4674,7 +4664,7 @@ document.addEventListener('submit', async (e) => {
       state.authDraftConfig = '';
       bindFirebaseAuth();
       state.modal = { type: 'auth', mode: 'login' };
-      state.authMessage = `פרויקט "${cfg.projectId}" חובר בהצלחה! כעת ניתן להתחבר.`;
+      state.authMessage = 'סנכרון הענן הוגדר. כעת ניתן להתחבר עם Google.';
       render();
     } catch (err) {
       state.authError = err.message || 'שגיאה בפירוק ההגדרות';
@@ -4711,6 +4701,16 @@ document.addEventListener('keydown', (e) => {
     return;
   }
 
+  // Keyboard activation for clickable cards & table rows (role="button")
+  if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof HTMLElement) {
+    const roleBtn = e.target.closest('[role="button"][data-action]');
+    if (roleBtn && roleBtn === e.target) {
+      e.preventDefault();
+      roleBtn.click();
+      return;
+    }
+  }
+
   // WAI-ARIA RTL Tablist Navigation (ArrowRight = previous in RTL, ArrowLeft = next in RTL)
   const activeTab = document.activeElement;
   if (activeTab?.getAttribute('role') === 'tab' && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) {
@@ -4743,5 +4743,6 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 }
 
 // Boot
+readStateFromUrl();
 applyThemeAttributes();
 bindFirebaseAuth();
