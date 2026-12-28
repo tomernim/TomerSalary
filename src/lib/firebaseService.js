@@ -241,15 +241,15 @@ export function translateFirebaseError(err) {
     'auth/invalid-email': 'כתובת אימייל לא תקינה.',
     'auth/popup-closed-by-user': 'חלון ההתחברות נסגר לפני השלמת התהליך.',
     'auth/popup-blocked': 'הדפדפן חסם את חלון ההתחברות הקופץ. אפשר חלונות קופצים ונסה שוב.',
-    'auth/unauthorized-domain': 'הדומיין הנוכחי אינו מאושר ב-Firebase Auth. הוסף אותו תחת Authorized Domains ב-Firebase Console.',
-    'auth/operation-not-allowed': 'שיטת התחברות זו אינה מופעלת בפרויקט ה-Firebase שלך (Authentication → Sign-in method).',
+    'auth/unauthorized-domain': 'הדומיין הנוכחי אינו מאושר להתחברות בענן.',
+    'auth/operation-not-allowed': 'התחברות עם Google אינה מופעלת בהגדרות הסנכרון.',
     'auth/network-request-failed': 'שגיאת רשת — בדוק חיבור לאינטרנט ונסה שוב.',
-    'auth/api-key-not-valid.-please-pass-a-valid-api-key.': 'מפתח ה-API של Firebase אינו תקין.',
-    'permission-denied': 'אין הרשאת גישה ל-Firestore (חשבון Google לא מורשה או ערך שדה שחורג מהכללים).',
-    'unavailable': 'השירות לא זמין זמנית (אופליין) — השינויים יסונכרנו עם חזרת החיבור.',
-    'resource-exhausted': 'חריגה ממכסת הקריאות היומית של Firestore — נסה שוב מאוחר יותר.',
+    'auth/api-key-not-valid.-please-pass-a-valid-api-key.': 'מפתח הגישה של שירות הענן אינו תקין.',
+    'permission-denied': 'אין הרשאת גישה לסנכרון הענן (חשבון לא מורשה או ערך שדה שחורג מהכללים).',
+    'unavailable': 'שירות הענן אינו זמין זמנית — השינויים יסונכרנו עם חזרת החיבור.',
+    'resource-exhausted': 'חריגה ממכסת הסנכרון היומית — נסה שוב מאוחר יותר.',
   };
-  return map[code] || err?.message || 'אירעה שגיאה בחיבור ל-Firebase.';
+  return map[code] || err?.message || 'אירעה שגיאה בחיבור לסנכרון הענן.';
 }
 
 export function subscribeAuth(callback, onError = null) {
@@ -288,7 +288,7 @@ export function subscribeAuth(callback, onError = null) {
 
 export async function loginWithGoogle() {
   const { ready, auth, authMod } = await ensureFirebaseAuth();
-  if (!ready || !auth || !authMod) throw new Error('Firebase אינו מוגדר עדיין.');
+  if (!ready || !auth || !authMod) throw new Error('סנכרון הענן אינו מוגדר עדיין.');
   const provider = new authMod.GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await authMod.signInWithPopup(auth, provider);
@@ -316,7 +316,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
     .then(({ ready, db, fsMod, error }) => {
       if (!active) return;
       if (!ready || !db || !fsMod) {
-        if (onError) onError(error || new Error('חיבור ל-Firestore נכשל (בדוק חיבור לרשת)'));
+        if (onError) onError(error || new Error('חיבור לסנכרון הענן נכשל (בדוק חיבור לרשת)'));
         return;
       }
 
@@ -393,7 +393,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
 
 export async function saveCloudSettings(uid, settings) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין לשמירת הגדרות');
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין לשמירת הגדרות');
   const { updatedAt: _omit, ...cleanPatch } = settings || {};
   const ref = fsMod.doc(db, 'users', uid, 'meta', 'settings');
   await fsMod.setDoc(ref, { ...cleanPatch, updatedAt: fsMod.serverTimestamp() }, { merge: true });
@@ -401,7 +401,7 @@ export async function saveCloudSettings(uid, settings) {
 
 export async function upsertCloudShift(uid, shift) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין לשמירת משמרת');
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין לשמירת משמרת');
   const ref = fsMod.doc(db, 'users', uid, 'shifts', shift.id);
   const { id, updatedAt: _omit, ...payload } = shift;
   await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() });
@@ -409,13 +409,13 @@ export async function upsertCloudShift(uid, shift) {
 
 export async function deleteCloudShift(uid, shiftId) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין למחיקת משמרת');
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין למחיקת משמרת');
   await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'shifts', shiftId));
 }
 
 export async function upsertCloudTemplate(uid, template) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין לשמירת תבנית');
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין לשמירת תבנית');
   const ref = fsMod.doc(db, 'users', uid, 'templates', template.id);
   const { id, updatedAt: _omit, ...payload } = template;
   await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() });
@@ -423,7 +423,7 @@ export async function upsertCloudTemplate(uid, template) {
 
 export async function deleteCloudTemplate(uid, templateId) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid) throw new Error('Firebase אינו זמין למחיקת תבנית');
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין למחיקת תבנית');
   await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'templates', templateId));
 }
 
