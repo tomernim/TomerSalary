@@ -240,7 +240,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
 
           <div class="field-group">
             <label class="field-label" for="pw-miluim-days" title="${escapeHtml(miluimTooltip)}">ימי מילואים נוספים</label>
-            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="1500" step="1" title="${escapeHtml(miluimTooltip)}" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
+            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="1500" step="1" inputmode="numeric" enterkeyhint="done" title="${escapeHtml(miluimTooltip)}" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
           </div>
         </div>
 
@@ -265,11 +265,11 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="pw-prior-days">ימים מוכרים קודמים</label>
-                <input id="pw-prior-days" class="m3-input tabular" type="number" min="0" max="365" step="1" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
+                <input id="pw-prior-days" class="m3-input tabular" type="number" min="0" max="365" step="1" inputmode="numeric" enterkeyhint="next" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-prior-months">חודשים מלאים קודמים</label>
-                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="24" step="any" inputmode="decimal" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
+                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="24" step="any" inputmode="decimal" enterkeyhint="next" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
               </div>
             </div>
 
@@ -280,7 +280,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-unemp-days">ימי אבטלה ב-11 ח׳ לפני התחלה</label>
-                <input id="pw-unemp-days" class="m3-input tabular" type="number" min="0" max="365" step="1" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
+                <input id="pw-unemp-days" class="m3-input tabular" type="number" min="0" max="365" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
               </div>
             </div>
 
