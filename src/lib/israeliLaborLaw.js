@@ -35,11 +35,27 @@ import {
   calculateIsraeliNetSalary,
 } from './israeliNetSalary.js';
 import {
+  formatAgorot,
+  fromAgorot,
+  mulFractionAgorot,
+  roundHalfAwayFromZero,
+  sumAgorot,
+  toAgorot,
+} from './money.js';
+import {
   DEFAULT_PREFERRED_WORK_SETTINGS,
   PREFERRED_SERVICE_TYPES,
   PREFERRED_WORK_INDUSTRIES,
   addMonthsYMD,
 } from './preferredWorkGrant.js';
+
+/**
+ * Money rounding policy for labor-law pay lines:
+ * - Per-line pay buckets, leave pay, havraa, travel allowance, and monthly totals
+ *   are computed in integer agorot using half-away-from-zero rounding via `money.js`.
+ * - Totals are exact sums of line agorot (`sumAgorot`), and public shekel values are
+ *   derived via `fromAgorot(...)`. Companion `*Agorot` fields are exposed alongside them.
+ */
 
 export const ENTRY_TYPES = [
   { id: 'work', label: 'משמרת עבודה', shortLabel: 'עבודה', tone: 'primary' },
@@ -298,10 +314,13 @@ export const DEFAULT_SETTINGS = {
   minWeeklyShifts: 5,            // Minimum shifts per week under contract (Clause 26)
   useCompanyShuttle: false,      // Company-organized shuttles waive daily travel pay (Clause 17)
   globalOvertimePay: 0,          // Optional written monthly global overtime compensation (Clause 26)
+  globalOvertimePayAgorot: 0,    // Canonical v3 integer agorot companion
   isManualLabor: false,          // General sector break rule: manual labor (>6h) vs non-manual (>9h/8h/7h)
   wageType: 'hourly',            // 'hourly' | 'monthly'
   hourlyRate: 45.0,              // Base hourly wage in NIS
+  hourlyRateAgorot: 4500,        // Canonical v3 integer agorot companion
   monthlySalary: 8190.0,         // Base monthly gross salary in NIS
+  monthlySalaryAgorot: 819000,   // Canonical v3 integer agorot companion
   monthlyHoursDivisor: 182,      // 182 (42h/week private), 186 (legacy), 173.33 (public 40h)
   workweekType: '5_days_9h',     // '5_days_9h' | '5_days' | '5_days_40h' | '6_days'
   shortenedDay: 4,               // 0=Sun .. 4=Thu (default Thursday; used in '5_days' 8.6/7.6 mode)
@@ -317,7 +336,9 @@ export const DEFAULT_SETTINGS = {
   autoBreakOver6h: false,        // Auto-deduct break for shifts > 6h if breakMinutes not set
   autoBreakMinutes: 30,          // Minutes for auto-break
   travelDaily: 22.6,             // Daily travel allowance (NIS per unique workday)
+  travelDailyAgorot: 2260,       // Canonical v3 integer agorot companion
   travelMonthlyCap: 0,           // Optional monthly travel cap (0 = no cap)
+  travelMonthlyCapAgorot: 0,     // Canonical v3 integer agorot companion
   nightBonusPercent: 0,          // Optional contractual night shift bonus % (statutory is 0%)
   enforce8hRestRule: true,       // Treat <8h rest between shifts as continuation for OT
   themePalette: 'mediterranean', // M3 Expressive seed palette
@@ -335,20 +356,33 @@ export const HEBREW_MONTHS = [
 
 const HHMM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 
+export const SETTINGS_MONEY_FIELDS = [
+  ['hourlyRate', 'hourlyRateAgorot', 10000000],
+  ['monthlySalary', 'monthlySalaryAgorot', 1000000000],
+  ['travelDaily', 'travelDailyAgorot', 1000000],
+  ['travelMonthlyCap', 'travelMonthlyCapAgorot', 10000000],
+  ['globalOvertimePay', 'globalOvertimePayAgorot', 100000000],
+];
+
 export const SETTINGS_NUMERIC_BOUNDS = {
   securitySeniorityYears: [0, 100],
   salaryPayDay: [1, 31],
   minWeeklyShifts: [0, 7],
   globalOvertimePay: [0, 1000000],
+  globalOvertimePayAgorot: [0, 100000000],
   hourlyRate: [0, 100000],
+  hourlyRateAgorot: [0, 10000000],
   monthlySalary: [0, 10000000],
+  monthlySalaryAgorot: [0, 1000000000],
   monthlyHoursDivisor: [1, 744],
   shortenedDay: [0, 6],
   holidayEveHours: [1, 12],
   defaultBreakMinutes: [0, 1440],
   autoBreakMinutes: [0, 1440],
   travelDaily: [0, 10000],
+  travelDailyAgorot: [0, 1000000],
   travelMonthlyCap: [0, 100000],
+  travelMonthlyCapAgorot: [0, 10000000],
   nightBonusPercent: [0, 200],
   creditPoints: [0, 50],
   pensionEmployeePct: [0, 100],
@@ -399,6 +433,38 @@ const SETTINGS_BOOLEANS = new Set([
 const SETTINGS_DATES = new Set(['employmentStartDate', 'preferredDischargeDate', 'preferredPriorStartDate']);
 const SETTINGS_TIMES = new Set(['shabbatStart', 'shabbatEnd']);
 
+function resolveNullableRatePair(rawObj, maxAgorot = 10000000) {
+  const hasAg =
+    rawObj.customHourlyRateAgorot !== null &&
+    rawObj.customHourlyRateAgorot !== undefined &&
+    rawObj.customHourlyRateAgorot !== '';
+  const hasSh =
+    rawObj.customHourlyRate !== null &&
+    rawObj.customHourlyRate !== undefined &&
+    rawObj.customHourlyRate !== '';
+  const preferAg =
+    hasAg &&
+    Number.isInteger(Number(rawObj.customHourlyRateAgorot)) &&
+    (Number(rawObj.schemaVersion) >= 3 || !hasSh);
+
+  if (preferAg) {
+    const ag = Number(rawObj.customHourlyRateAgorot);
+    if (Number.isFinite(ag) && ag > 0 && ag <= maxAgorot) {
+      return { customHourlyRateAgorot: ag, customHourlyRate: fromAgorot(ag) };
+    }
+  }
+  if (hasSh) {
+    const rawRate = Number(rawObj.customHourlyRate);
+    if (Number.isFinite(rawRate) && rawRate > 0) {
+      const ag = toAgorot(rawRate);
+      if (ag > 0 && ag <= maxAgorot) {
+        return { customHourlyRateAgorot: ag, customHourlyRate: fromAgorot(ag) };
+      }
+    }
+  }
+  return { customHourlyRateAgorot: null, customHourlyRate: null };
+}
+
 export function sanitizeCustomTemplates(rawList) {
   if (!Array.isArray(rawList)) return [];
   const out = [];
@@ -410,11 +476,7 @@ export function sanitizeCustomTemplates(rawList) {
     if (!name) continue;
     const breakNum = Number(item.breakMinutes);
     const breakMinutes = Number.isFinite(breakNum) ? Math.max(0, Math.min(1440, Math.round(breakNum))) : 0;
-    const rawRate = item.customHourlyRate !== null && item.customHourlyRate !== undefined && item.customHourlyRate !== ''
-      ? Number(item.customHourlyRate)
-      : NaN;
-    const roundedRate = Number.isFinite(rawRate) ? Math.round(rawRate * 100) / 100 : NaN;
-    const customHourlyRate = Number.isFinite(roundedRate) && roundedRate > 0 && roundedRate <= 100000 ? roundedRate : null;
+    const { customHourlyRate, customHourlyRateAgorot } = resolveNullableRatePair(item);
     const dayType = ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'].includes(item.dayType)
       ? item.dayType
       : 'regular';
@@ -429,6 +491,7 @@ export function sanitizeCustomTemplates(rawList) {
       dayType,
       entryType,
       customHourlyRate,
+      customHourlyRateAgorot,
       usedCompanyShuttle: item.usedCompanyShuttle === true ? true : item.usedCompanyShuttle === false ? false : null,
       note: String(item.note || '').trim().slice(0, 200),
     });
@@ -439,6 +502,7 @@ export function sanitizeCustomTemplates(rawList) {
 /**
  * Sanitize and clamp any partial settings patch to exact Firestore Security Rules bounds.
  * Guarantees client writes never trigger `permission-denied` due to out-of-range inputs or NaN.
+ * Synchronizes shekel & integer-agorot money field pairs.
  */
 export function clampSettingsPatch(patch = {}) {
   const clean = {};
@@ -451,7 +515,7 @@ export function clampSettingsPatch(patch = {}) {
       const fallback = DEFAULT_SETTINGS[key];
       const parsed = val === '' || val === null || val === undefined ? fallback : Number(val);
       const safe = Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : fallback;
-      clean[key] = safe;
+      clean[key] = key.endsWith('Agorot') ? roundHalfAwayFromZero(safe) : safe;
     } else if (key in SETTINGS_ENUMS) {
       if (SETTINGS_ENUMS[key].includes(val)) {
         clean[key] = val;
@@ -464,6 +528,35 @@ export function clampSettingsPatch(patch = {}) {
       clean[key] = str === '' || HHMM_RE.test(str) ? str : '';
     }
   }
+
+  // Synchronize money field pairs (shekel <-> integer agorot)
+  const preferAgorot = Number(patch.schemaVersion) >= 3;
+  for (const [shKey, agKey, maxAg] of SETTINGS_MONEY_FIELDS) {
+    const hasSh = Object.prototype.hasOwnProperty.call(clean, shKey);
+    const hasAg = Object.prototype.hasOwnProperty.call(clean, agKey);
+    if (!hasSh && !hasAg) continue;
+    const rawAgValid =
+      hasAg &&
+      patch[agKey] !== '' &&
+      patch[agKey] !== null &&
+      patch[agKey] !== undefined &&
+      Number.isInteger(Number(patch[agKey]));
+
+    if (rawAgValid && (preferAgorot || !hasSh)) {
+      const clampedAg = Math.max(0, Math.min(maxAg, clean[agKey]));
+      clean[agKey] = clampedAg;
+      clean[shKey] = fromAgorot(clampedAg);
+    } else if (hasSh) {
+      const ag = Math.max(0, Math.min(maxAg, toAgorot(clean[shKey])));
+      clean[agKey] = ag;
+      clean[shKey] = fromAgorot(ag);
+    } else if (hasAg) {
+      const clampedAg = Math.max(0, Math.min(maxAg, clean[agKey]));
+      clean[agKey] = clampedAg;
+      clean[shKey] = fromAgorot(clampedAg);
+    }
+  }
+
   return clean;
 }
 
@@ -497,12 +590,7 @@ export function sanitizeShiftForStorage(rawShift = {}, settings = {}) {
   const dayType = !isLeave && ['regular', 'holiday_eve', 'holiday', 'weekday_only', 'shabbat'].includes(rawShift.dayType)
     ? rawShift.dayType
     : 'regular';
-  const rawRate = rawShift.customHourlyRate !== null && rawShift.customHourlyRate !== undefined && rawShift.customHourlyRate !== ''
-    ? Number(rawShift.customHourlyRate)
-    : NaN;
-  const roundedRate = Number.isFinite(rawRate) ? Math.round(rawRate * 100) / 100 : NaN;
-  const customHourlyRate =
-    Number.isFinite(roundedRate) && roundedRate > 0 && roundedRate <= 100000 ? roundedRate : null;
+  const { customHourlyRate, customHourlyRateAgorot } = resolveNullableRatePair(rawShift);
   const usedCompanyShuttle = isLeave
     ? null
     : rawShift.usedCompanyShuttle === true
@@ -529,6 +617,7 @@ export function sanitizeShiftForStorage(rawShift = {}, settings = {}) {
     dayType,
     entryType,
     customHourlyRate,
+    customHourlyRateAgorot,
     usedCompanyShuttle,
     preferredWorkEligible,
     note: String(rawShift.note || '').trim().slice(0, 1000),
@@ -678,7 +767,33 @@ export function normalizeSettings(userSettings = {}) {
   // Enforce strict finite numeric types clamped to safe ranges
   for (const [key, [min, max]] of Object.entries(SETTINGS_NUMERIC_BOUNDS)) {
     const val = coerceFiniteNumber(merged[key], sectorBase[key]);
-    merged[key] = Math.max(min, Math.min(max, val));
+    merged[key] = Math.max(min, Math.min(max, key.endsWith('Agorot') ? roundHalfAwayFromZero(val) : val));
+  }
+
+  // Synchronize money field pairs (prefer integer *Agorot for v3 or when only *Agorot was provided)
+  const preferAgorot = Number(safeInput.schemaVersion) >= 3;
+  for (const [shKey, agKey, maxAg] of SETTINGS_MONEY_FIELDS) {
+    const hasSh = Object.prototype.hasOwnProperty.call(safeInput, shKey);
+    const hasAg = Object.prototype.hasOwnProperty.call(safeInput, agKey);
+    const agRaw = safeInput[agKey];
+    const agValid =
+      hasAg &&
+      agRaw !== '' &&
+      agRaw !== null &&
+      agRaw !== undefined &&
+      typeof agRaw !== 'boolean' &&
+      Number.isInteger(Number(agRaw));
+
+    let ag;
+    if (agValid && (preferAgorot || !hasSh)) {
+      ag = Math.max(0, Math.min(maxAg, Number(agRaw)));
+    } else if (hasSh) {
+      ag = Math.max(0, Math.min(maxAg, toAgorot(merged[shKey])));
+    } else {
+      ag = Math.max(0, Math.min(maxAg, toAgorot(sectorBase[shKey])));
+    }
+    merged[agKey] = ag;
+    merged[shKey] = fromAgorot(ag);
   }
 
   return merged;
@@ -814,31 +929,40 @@ export function getSecurityHavraaDays(seniorityYears = 1) {
 export function calculateMonthlyHavraa({ totalRegularMinutes = 0, shiftCount = 0, settings = {} }) {
   const s = normalizeSettings(settings);
   const dailyRate = SECURITY_SECTOR_LAW_2026.HAVRAA_DAILY_RATE;
+  const dailyRateAgorot = toAgorot(dailyRate);
   const days = getSecurityHavraaDays(s.securitySeniorityYears);
-  const fullMonthlyHavraa = round2((days * dailyRate) / 12);
+  const fullMonthlyHavraaAgorot = mulFractionAgorot(dailyRateAgorot, days, 12);
+  const fullMonthlyHavraa = fromAgorot(fullMonthlyHavraaAgorot);
 
   if (s.employmentSector !== 'security' || !s.securityIncludeHavraa || shiftCount <= 0 || totalRegularMinutes <= 0) {
     return {
       enabled: s.employmentSector === 'security' && Boolean(s.securityIncludeHavraa),
       days,
       dailyRate,
+      dailyRateAgorot,
       fullMonthlyHavraa,
+      fullMonthlyHavraaAgorot,
       jobScope: 0,
       havraaPay: 0,
+      havraaPayAgorot: 0,
     };
   }
 
   const fullTimeMin = ISRAEL_LABOR_LAW_2026.FULL_TIME_MONTHLY_HOURS * 60;
   const jobScope = Math.min(1, Math.max(0, Number(totalRegularMinutes)) / fullTimeMin);
-  const havraaPay = round2(jobScope * ((days * dailyRate) / 12));
+  const havraaPayAgorot = roundHalfAwayFromZero(jobScope * ((days * dailyRateAgorot) / 12));
+  const havraaPay = fromAgorot(havraaPayAgorot);
 
   return {
     enabled: true,
     days,
     dailyRate,
+    dailyRateAgorot,
     fullMonthlyHavraa,
+    fullMonthlyHavraaAgorot,
     jobScope: round2(jobScope * 100) / 100,
     havraaPay,
+    havraaPayAgorot,
   };
 }
 
@@ -888,9 +1012,9 @@ export function getEffectiveHourlyRate(settings) {
   const s = normalizeSettings(settings);
   if (s.wageType === 'monthly') {
     const divisor = Number(s.monthlyHoursDivisor) > 0 ? Number(s.monthlyHoursDivisor) : 182;
-    return Number(s.monthlySalary || 0) / divisor;
+    return fromAgorot(s.monthlySalaryAgorot) / divisor;
   }
-  return Number(s.hourlyRate || 0);
+  return fromAgorot(s.hourlyRateAgorot);
 }
 
 /**
@@ -1168,12 +1292,12 @@ function prepareShift(shift, settings) {
  */
 function createEmptyBuckets() {
   return {
-    regular100: { minutes: 0, pay: 0, rateMultiplier: 1.0, label: 'רגילות 100%' },
-    ot125: { minutes: 0, pay: 0, rateMultiplier: 1.25, label: 'נוספות 125%' },
-    ot150: { minutes: 0, pay: 0, rateMultiplier: 1.5, label: 'נוספות 150%' },
-    rest150: { minutes: 0, pay: 0, rateMultiplier: 1.5, label: 'שבת/חג 150%' },
-    rest175: { minutes: 0, pay: 0, rateMultiplier: 1.75, label: 'שבת/חג 175%' },
-    rest200: { minutes: 0, pay: 0, rateMultiplier: 2.0, label: 'שבת/חג 200%' },
+    regular100: { minutes: 0, pay: 0, payAgorot: 0, rateMultiplier: 1.0, label: 'רגילות 100%' },
+    ot125: { minutes: 0, pay: 0, payAgorot: 0, rateMultiplier: 1.25, label: 'נוספות 125%' },
+    ot150: { minutes: 0, pay: 0, payAgorot: 0, rateMultiplier: 1.5, label: 'נוספות 150%' },
+    rest150: { minutes: 0, pay: 0, payAgorot: 0, rateMultiplier: 1.5, label: 'שבת/חג 150%' },
+    rest175: { minutes: 0, pay: 0, payAgorot: 0, rateMultiplier: 1.75, label: 'שבת/חג 175%' },
+    rest200: { minutes: 0, pay: 0, payAgorot: 0, rateMultiplier: 2.0, label: 'שבת/חג 200%' },
   };
 }
 
@@ -1211,6 +1335,7 @@ export function summarizePayrollSubset({
     holidayPayDays: 0,
     miluimDays: 0,
     totalLeavePay: 0,
+    totalLeavePayAgorot: 0,
   };
 
   for (const s of calculatedShifts) {
@@ -1233,36 +1358,46 @@ export function summarizePayrollSubset({
       else if (s.entryType === 'sick') leaveSummary.sickDays += 1;
       else if (s.entryType === 'holiday_pay') leaveSummary.holidayPayDays += 1;
       else if (s.entryType === 'miluim') leaveSummary.miluimDays += 1;
-      leaveSummary.totalLeavePay += Number(s.totalPay || 0);
+      const shiftPayAg =
+        Number.isFinite(s.totalPayAgorot) ? s.totalPayAgorot : toAgorot(s.totalPay);
+      leaveSummary.totalLeavePayAgorot = sumAgorot(leaveSummary.totalLeavePayAgorot, shiftPayAg);
     }
     for (const [k, b] of Object.entries(s.buckets)) {
       totalBuckets[k].minutes += b.minutes;
-      totalBuckets[k].pay += b.pay;
+      const bPayAg = Number.isFinite(b.payAgorot) ? b.payAgorot : toAgorot(b.pay);
+      totalBuckets[k].payAgorot = sumAgorot(totalBuckets[k].payAgorot, bPayAg);
     }
   }
-  leaveSummary.totalLeavePay = round2(leaveSummary.totalLeavePay);
+  leaveSummary.totalLeavePay = fromAgorot(leaveSummary.totalLeavePayAgorot);
 
   const totalNetMinutes = calculatedShifts.reduce((acc, s) => acc + s.netMinutes, 0);
   const totalGrossMinutes = calculatedShifts.reduce((acc, s) => acc + s.grossMinutes, 0);
   const totalBreakMinutes = calculatedShifts.reduce((acc, s) => acc + s.unpaidBreakMin, 0);
-  const totalWorkPay = Object.values(totalBuckets).reduce((acc, b) => acc + b.pay, 0);
+  const totalWorkPayAgorot = sumAgorot(Object.values(totalBuckets).map((b) => b.payAgorot));
   const totalRegularMinutes = totalBuckets.regular100.minutes + totalBuckets.rest150.minutes;
-  const regularBasePay = calculatedShifts.reduce((acc, s) => acc + s.regularBasePay, 0);
-  const weekdayRegularPay = totalBuckets.regular100.pay;
+  const regularBasePayAgorot = sumAgorot(
+    calculatedShifts.map((s) =>
+      Number.isFinite(s.regularBasePayAgorot) ? s.regularBasePayAgorot : toAgorot(s.regularBasePay),
+    ),
+  );
+  const weekdayRegularPayAgorot = totalBuckets.regular100.payAgorot;
 
   // Clause 26: optional written monthly global overtime compensation (active only in months with actual worked hours)
-  const globalOvertimePay = workedNetMinutes > 0 ? Math.max(0, Number(settings.globalOvertimePay || 0)) : 0;
-  const effectiveWorkPay = totalWorkPay + globalOvertimePay;
+  const globalOvertimePayAgorot = workedNetMinutes > 0 ? Math.max(0, settings.globalOvertimePayAgorot) : 0;
+  const effectiveWorkPayAgorot = sumAgorot(totalWorkPayAgorot, globalOvertimePayAgorot);
   // Security Severance Split: 8.33% on regular base pay (including 100% base portion of rest150),
   // 6% on overtime + 50% Shabbat/holiday supplement + global OT
-  const otAndRestPay = Math.max(0, totalWorkPay - regularBasePay) + globalOvertimePay;
+  const otAndRestPayAgorot = sumAgorot(
+    Math.max(0, totalWorkPayAgorot - regularBasePayAgorot),
+    globalOvertimePayAgorot,
+  );
 
   const uniqueDaysWorked = uniqueWorkDates.size;
   const travelDaysWorked = travelEligibleDates.size;
   const shuttleDaysCount = Math.max(0, uniqueDaysWorked - travelDaysWorked);
-  let travelPay = travelDaysWorked * Math.max(0, Number(settings.travelDaily || 0));
-  if (Number(settings.travelMonthlyCap) > 0) {
-    travelPay = Math.min(travelPay, Number(settings.travelMonthlyCap));
+  let travelPayAgorot = travelDaysWorked * Math.max(0, settings.travelDailyAgorot);
+  if (settings.travelMonthlyCapAgorot > 0) {
+    travelPayAgorot = Math.min(travelPayAgorot, settings.travelMonthlyCapAgorot);
   }
 
   const havraa = calculateMonthlyHavraa({
@@ -1270,9 +1405,19 @@ export function summarizePayrollSubset({
     shiftCount: calculatedShifts.length,
     settings,
   });
-  const havraaPay = havraa.havraaPay;
+  const havraaPayAgorot = havraa.havraaPayAgorot;
 
-  const grandTotalPay = effectiveWorkPay + travelPay + havraaPay;
+  const grandTotalPayAgorot = sumAgorot(effectiveWorkPayAgorot, travelPayAgorot, havraaPayAgorot);
+  const totalWorkPay = fromAgorot(totalWorkPayAgorot);
+  const globalOvertimePay = fromAgorot(globalOvertimePayAgorot);
+  const effectiveWorkPay = fromAgorot(effectiveWorkPayAgorot);
+  const regularBasePay = fromAgorot(regularBasePayAgorot);
+  const weekdayRegularPay = fromAgorot(weekdayRegularPayAgorot);
+  const otAndRestPay = fromAgorot(otAndRestPayAgorot);
+  const travelPay = fromAgorot(travelPayAgorot);
+  const havraaPay = fromAgorot(havraaPayAgorot);
+  const grandTotalPay = fromAgorot(grandTotalPayAgorot);
+
   const totalOtMinutes =
     totalBuckets.ot125.minutes +
     totalBuckets.ot150.minutes +
@@ -1288,24 +1433,35 @@ export function summarizePayrollSubset({
     roundedBuckets[k] = {
       ...b,
       hours: round2(b.minutes / 60),
-      pay: round2(b.pay),
+      payAgorot: b.payAgorot,
+      pay: fromAgorot(b.payAgorot),
     };
   }
 
   const netEstimate = calculateIsraeliNetSalary({
-    grossTotal: round2(grandTotalPay),
-    workPay: round2(effectiveWorkPay),
-    regularBasePay: round2(regularBasePay),
-    weekdayRegularPay: round2(regularBasePay),
-    otAndRestPay: round2(otAndRestPay),
-    travelPay: round2(travelPay),
-    havraaPay: round2(havraaPay),
+    grossTotalAgorot: grandTotalPayAgorot,
+    workPayAgorot: effectiveWorkPayAgorot,
+    regularBasePayAgorot,
+    weekdayRegularPayAgorot: regularBasePayAgorot,
+    otAndRestPayAgorot,
+    travelPayAgorot,
+    havraaPayAgorot,
     totalRegularMinutes,
+    referenceYmd: effectiveRefYmd,
     settings,
   });
 
   // Assemble insights for this subset
   const insights = [];
+
+  if (netEstimate.constantsMeta?.provisional && netEstimate.constantsMeta.provisionalWarning) {
+    insights.push({
+      id: 'provisional_tax_constants',
+      severity: 'warning',
+      title: netEstimate.constantsMeta.provisionalWarning,
+      detail: netEstimate.constantsMeta.note || 'תקרות ביטוח לאומי ושכר מינימום ממתינים לאימות רשמי.',
+    });
+  }
 
   if (baseHourlyRate > 0 && baseHourlyRate < activeMinWage.hourly - 0.001) {
     insights.push({
@@ -1444,14 +1600,22 @@ export function summarizePayrollSubset({
       totalOtHours: round2(totalOtMinutes / 60),
       totalRestMinutes,
       totalRestHours: round2(totalRestMinutes / 60),
-      regularBasePay: round2(regularBasePay),
-      weekdayRegularPay: round2(weekdayRegularPay),
-      otAndRestPay: round2(otAndRestPay),
-      workPay: round2(totalWorkPay),
-      globalOvertimePay: round2(globalOvertimePay),
-      travelPay: round2(travelPay),
-      havraaPay: round2(havraaPay),
-      grandTotalPay: round2(grandTotalPay),
+      regularBasePay,
+      regularBasePayAgorot,
+      weekdayRegularPay,
+      weekdayRegularPayAgorot,
+      otAndRestPay,
+      otAndRestPayAgorot,
+      workPay: totalWorkPay,
+      workPayAgorot: totalWorkPayAgorot,
+      globalOvertimePay,
+      globalOvertimePayAgorot,
+      travelPay,
+      travelPayAgorot,
+      havraaPay,
+      havraaPayAgorot,
+      grandTotalPay,
+      grandTotalPayAgorot,
       avgEffectiveHourly: totalNetMinutes > 0 ? round2(effectiveWorkPay / (totalNetMinutes / 60)) : round2(baseHourlyRate),
       fullTimeProgressPct: Math.min(150, Math.round((totalNetMinutes / (workweekConfig.monthlyHours * 60)) * 100)),
       leaveSummary,
@@ -1490,6 +1654,7 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
         totalMinutes: 0,
         totalOtMinutes: 0,
         totalPay: 0,
+        totalPayAgorot: 0,
         hasNightShift: false,
         shiftCount: 0,
         buckets: createEmptyBuckets(),
@@ -1517,14 +1682,11 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     const buckets = createEmptyBuckets();
 
     // Per-shift custom base hourly rate override (if provided and > 0)
-    const rawCustomRate =
-      shift.customHourlyRate !== undefined &&
-      shift.customHourlyRate !== null &&
-      shift.customHourlyRate !== ''
-        ? Number(shift.customHourlyRate)
-        : NaN;
-    const hasCustomRate = Number.isFinite(rawCustomRate) && rawCustomRate > 0;
-    const shiftBaseHourly = hasCustomRate ? rawCustomRate : baseHourlyRate;
+    const { customHourlyRate: resolvedCustomRate, customHourlyRateAgorot: resolvedCustomRateAg } =
+      resolveNullableRatePair(shift);
+    const hasCustomRate = resolvedCustomRateAg !== null && resolvedCustomRateAg > 0;
+    const shiftBaseHourly = hasCustomRate ? fromAgorot(resolvedCustomRateAg) : baseHourlyRate;
+    const shiftBaseHourlyAgorot = hasCustomRate ? resolvedCustomRateAg : toAgorot(baseHourlyRate);
 
     // --- Handle non-work paid leave entries (vacation / sick / holiday_pay / miluim) ---
     if (shift.entryType !== 'work') {
@@ -1566,9 +1728,11 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
         tags.push({ id: 'leave_miluim', label: 'יום מילואים (+1 יום לחלון מועדפת)', tone: 'primary' });
       }
 
-      const leavePay = round2((shift.netMinutes / 60) * shiftBaseHourly * payMultiplier);
+      const leavePayAgorot = roundHalfAwayFromZero((shift.netMinutes / 60) * shiftBaseHourly * payMultiplier * 100);
+      const leavePay = fromAgorot(leavePayAgorot);
       if (payMultiplier > 0) {
         buckets.regular100.minutes = shift.netMinutes;
+        buckets.regular100.payAgorot = leavePayAgorot;
         buckets.regular100.pay = leavePay;
       }
 
@@ -1577,10 +1741,14 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
         zmanim: resolveHolidayTimes(shift.date),
         buckets,
         totalPay: leavePay,
+        totalPayAgorot: leavePayAgorot,
         baseHourlyRate: round2(shiftBaseHourly),
+        baseHourlyRateAgorot: shiftBaseHourlyAgorot,
         hasCustomRate,
-        customHourlyRate: hasCustomRate ? round2(shiftBaseHourly) : null,
+        customHourlyRate: hasCustomRate ? fromAgorot(resolvedCustomRateAg) : null,
+        customHourlyRateAgorot: hasCustomRate ? resolvedCustomRateAg : null,
         regularBasePay: leavePay,
+        regularBasePayAgorot: leavePayAgorot,
         effectiveHourlyRate: round2(shiftBaseHourly * payMultiplier),
         sickDayIndex,
         sickPayRate: shift.entryType === 'sick' ? payMultiplier : null,
@@ -1718,22 +1886,34 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
 
       const b = buckets[bucketKey];
       b.minutes += 1;
-      const minPay = ratePerMinute * b.rateMultiplier;
-      b.pay += minPay;
 
-      // Accumulate into week
+      // Accumulate minutes into week
       week.buckets[bucketKey].minutes += 1;
-      week.buckets[bucketKey].pay += minPay;
     }
 
-    const shiftTotalPay = Object.values(buckets).reduce((acc, b) => acc + b.pay, 0);
+    // Compute each bucket's pay once in integer agorot (half away from zero)
+    let shiftTotalPayAgorot = 0;
+    for (const [k, b] of Object.entries(buckets)) {
+      if (b.minutes > 0) {
+        const payAgorot = roundHalfAwayFromZero(
+          (b.minutes / 60) * shiftEffectiveHourly * b.rateMultiplier * 100,
+        );
+        b.payAgorot = payAgorot;
+        b.pay = fromAgorot(payAgorot);
+        shiftTotalPayAgorot = sumAgorot(shiftTotalPayAgorot, payAgorot);
+        week.buckets[k].payAgorot = sumAgorot(week.buckets[k].payAgorot, payAgorot);
+        week.buckets[k].pay = fromAgorot(week.buckets[k].payAgorot);
+      }
+    }
+    const shiftTotalPay = fromAgorot(shiftTotalPayAgorot);
     const shiftOtMinutes = buckets.ot125.minutes + buckets.ot150.minutes + buckets.rest175.minutes + buckets.rest200.minutes;
     const holidayNameList = Array.from(detectedHolidayNames);
 
     // Update weekly aggregates
     week.totalMinutes += shift.netMinutes;
     week.totalOtMinutes += shiftOtMinutes;
-    week.totalPay += shiftTotalPay;
+    week.totalPayAgorot = sumAgorot(week.totalPayAgorot, shiftTotalPayAgorot);
+    week.totalPay = fromAgorot(week.totalPayAgorot);
     week.shiftCount += 1;
     if (shift.isNightShift) week.hasNightShift = true;
 
@@ -1908,17 +2088,24 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
     }
 
     const shiftRegularMinutes = buckets.regular100.minutes + buckets.rest150.minutes;
-    const shiftRegularBasePay = round2((shiftRegularMinutes / 60) * shiftEffectiveHourly);
+    const shiftRegularBasePayAgorot = roundHalfAwayFromZero(
+      (shiftRegularMinutes / 60) * shiftEffectiveHourly * 100,
+    );
+    const shiftRegularBasePay = fromAgorot(shiftRegularBasePayAgorot);
 
     calculatedShifts.push({
       ...shift,
       zmanim: shiftZmanim,
       buckets,
-      totalPay: round2(shiftTotalPay),
+      totalPay: shiftTotalPay,
+      totalPayAgorot: shiftTotalPayAgorot,
       baseHourlyRate: round2(shiftBaseHourly),
+      baseHourlyRateAgorot: shiftBaseHourlyAgorot,
       hasCustomRate,
-      customHourlyRate: hasCustomRate ? round2(shiftBaseHourly) : null,
+      customHourlyRate: hasCustomRate ? fromAgorot(resolvedCustomRateAg) : null,
+      customHourlyRateAgorot: hasCustomRate ? resolvedCustomRateAg : null,
       regularBasePay: shiftRegularBasePay,
+      regularBasePayAgorot: shiftRegularBasePayAgorot,
       effectiveHourlyRate: round2(shiftEffectiveHourly),
       otMinutes: shiftOtMinutes,
       dailyOtMinutesInShift,
@@ -2027,7 +2214,8 @@ export function calculatePayroll(shifts = [], userSettings = {}, options = {}) {
 
     return {
       ...w,
-      totalPay: round2(w.totalPay),
+      totalPayAgorot: w.totalPayAgorot,
+      totalPay: fromAgorot(w.totalPayAgorot),
       fourWeekOtMinutes,
       overMaxOt,
       overNightCap,
@@ -2078,9 +2266,7 @@ export function previewSingleShift(candidateShift, existingShifts = [], settings
 }
 
 export function round2(n) {
-  const num = Number(n);
-  if (!Number.isFinite(num)) return 0;
-  return Math.round((num + Number.EPSILON) * 100) / 100;
+  return fromAgorot(toAgorot(n));
 }
 
 export function formatMinutesToHM(minutes) {
@@ -2091,12 +2277,7 @@ export function formatMinutesToHM(minutes) {
 }
 
 export function formatCurrencyILS(amount) {
-  return new Intl.NumberFormat('he-IL', {
-    style: 'currency',
-    currency: 'ILS',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number(amount || 0));
+  return formatAgorot(toAgorot(amount));
 }
 
 export function formatShortHebDate(ymd) {
