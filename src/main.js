@@ -56,6 +56,7 @@ import {
   getUpcomingShabbatPreview,
 } from './lib/israeliZmanim.js';
 import { ISRAEL_TAX_2026 } from './lib/israeliNetSalary.js';
+import { getConstantsForMonth } from './lib/taxConstants.js';
 import { calculatePreferredWorkProgress } from './lib/preferredWorkGrant.js';
 import { ICONS } from './lib/icons.js';
 import { renderCalendarGridView } from './views/calendarGridView.js';
@@ -88,7 +89,7 @@ import {
 const CLOCK_STORAGE_KEY = 'sachar_live_clock_start_v1';
 const AUDIT_STORAGE_KEY = 'sachar_payslip_audit_v1';
 const THEME_CACHE_KEY = 'sachar_theme_cache_v1';
-const PRE_MIGRATION_BACKUP_PREFIX = 'sachar_pre_migration_backup_';
+const PRE_MIGRATION_BACKUP_PREFIX = `sachar_pre_migration_backup_v${SCHEMA_VERSION}_`;
 const CLOUD_MIGRATION_BATCH_LIMIT = 100;
 const CONFLICT_TOAST_THROTTLE_MS = 8000;
 const SHIFT_LIST_PAGE_SIZE = 15;
@@ -175,7 +176,11 @@ const state = {
   tab: 'dashboard', // 'dashboard' | 'annual' | 'preferred' | 'settings' | 'law'
   heroMode: 'gross', // 'gross' | 'net'
   analyticsTab: 'payslip', // 'payslip' | 'tiers' | 'weeks'
-  lawSubTab: null, // 'security' | 'holidays' | 'general'
+  lawSubTab: null, // 'security' | 'holidays' | 'general' | 'constants'
+  deltaMonthKey: '',
+  deltaYearA: 2025,
+  deltaYearB: 2026,
+  deltaManualGross: '20000',
   annualSubTab: 'summary', // 'summary' | 'audit'
   annualYear: initToday.year,
   auditYear: initToday.year,
@@ -446,7 +451,7 @@ function readStateFromUrl() {
   }
 
   const lawSub = params.get('lawSub');
-  if (['security', 'holidays', 'general'].includes(lawSub)) {
+  if (['security', 'holidays', 'general', 'constants'].includes(lawSub)) {
     state.lawSubTab = lawSub;
   }
 
@@ -3128,6 +3133,17 @@ function renderUnifiedAnalyticsCard(payroll) {
 
     bodyHtml = `
       <div class="payslip-compact" id="net-payslip-card">
+        ${
+          net.constantsMeta?.provisional && net.constantsMeta.provisionalWarning
+            ? `<div class="insight-banner warning" style="margin-bottom:10px">
+                <span class="icon">${ICONS.warning}</span>
+                <div>
+                  <strong>${escapeHtml(net.constantsMeta.provisionalWarning)}</strong>
+                  <span>${escapeHtml(net.constantsMeta.note || '')}</span>
+                </div>
+              </div>`
+            : ''
+        }
         <div class="payslip-meta-row tabular">
           <div class="inline-meta">
             <span>ברוטו <strong>${formatCurrencyILS(net.grossTotal)}</strong></span>
@@ -3200,6 +3216,15 @@ function renderUnifiedAnalyticsCard(payroll) {
                 <span class="inline-meta"><span>הפרשות מעסיק:</span>${employerParts.map((p) => `<span>${p}</span>`).join('')}</span>
                 <span>${formatSignedILS(net.totalEmployerBenefits)}</span>
               </div>`
+            : ''
+        }
+        ${
+          net.constantsMeta
+            ? `<p class="constants-provenance">נתונים מעודכנים ל־${escapeHtml(net.constantsMeta.verifiedOn)} לפי ${
+                safeHttpsUrl(net.constantsMeta.sourceUrl)
+                  ? `<a href="${safeHttpsUrl(net.constantsMeta.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(net.constantsMeta.sourceLabel)}</a>`
+                  : escapeHtml(net.constantsMeta.sourceLabel)
+              } (שנת מס ${net.taxYear})</p>`
             : ''
         }
       </div>
@@ -3822,15 +3847,19 @@ function renderSettingsView() {
         </details>
       </section>
 
-      <!-- Card 3: 2026-2027 Net Salary, Tax Credit Points, Pension & Keren Hishtalmut -->
+      <!-- Card 3: Net Salary, Tax Credit Points, Pension & Keren Hishtalmut -->
+      ${(() => {
+        const viewTaxConstants = getConstantsForMonth(getViewReferenceYmd());
+        const cpMonthly = viewTaxConstants.creditPointMonthly;
+        return `
       <section class="surface-card">
         <div class="card-header">
           <h2>מסים, פנסיה וקרן השתלמות</h2>
-          <span class="card-header-meta tabular nowrap"><bdi class="ltr-inline">-${formatCurrencyILS(Number(s.creditPoints || 0) * ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY)}</bdi>/ח׳</span>
+          <span class="card-header-meta tabular nowrap"><bdi class="ltr-inline">-${formatCurrencyILS(Number(s.creditPoints || 0) * cpMonthly)}</bdi>/ח׳</span>
         </div>
 
         <div class="field-group">
-          <label class="field-label" for="input-credit-points" title="שווי נקודת זיכוי: ${ISRAEL_TAX_2026.CREDIT_POINT_MONTHLY} ₪ לחודש">נקודות זיכוי ממס הכנסה</label>
+          <label class="field-label" for="input-credit-points" title="שווי נקודת זיכוי: ${cpMonthly} ₪ לחודש">נקודות זיכוי ממס הכנסה</label>
           <div class="chip-row" style="margin-bottom:6px">
             <button type="button" class="m3-chip ${Number(s.creditPoints) === 2.25 ? 'active' : ''}" data-action="setting-set" data-key="creditPoints" data-val="2.25" data-type="number">גבר (2.25)</button>
             <button type="button" class="m3-chip ${Number(s.creditPoints) === 2.75 ? 'active' : ''}" data-action="setting-set" data-key="creditPoints" data-val="2.75" data-type="number">אישה (2.75)</button>
@@ -3902,7 +3931,14 @@ function renderSettingsView() {
               </details>`
             : ''
         }
-      </section>
+        <div style="margin-top:12px">
+          <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-tax-constants">
+            <span class="icon" style="width:15px;height:15px">${ICONS.gavel}</span>
+            <span>קבועי שכר לפי שנת מס והשוואת שנים</span>
+          </button>
+        </div>
+      </section>`;
+      })()}
 
       <!-- Card 4: Appearance, Templates, Backup & Cloud -->
       <section class="surface-card">
@@ -4671,6 +4707,11 @@ function render() {
           holidayGuideYear: state.holidayGuideYear,
           lawSubTab: state.lawSubTab,
           refYmd: getViewReferenceYmd(),
+          shifts: state.shifts,
+          deltaMonthKey: state.deltaMonthKey,
+          deltaYearA: state.deltaYearA,
+          deltaYearB: state.deltaYearB,
+          deltaManualGross: state.deltaManualGross,
         });
       } else {
         ensureLazyTab('law');
@@ -4865,6 +4906,14 @@ document.addEventListener('click', async (e) => {
 
     case 'set-law-subtab':
       state.lawSubTab = target.dataset.subtab || 'security';
+      render();
+      break;
+
+    case 'open-tax-constants':
+      flushPendingSettingsWrite();
+      state.tab = 'law';
+      state.lawSubTab = 'constants';
+      ensureLazyTab('law');
       render();
       break;
 
@@ -5608,6 +5657,19 @@ document.addEventListener('input', (e) => {
     return;
   }
 
+  // Retroactive delta tool manual gross input (preserve focus + caret)
+  if (el.dataset?.deltaControl === 'manualGross') {
+    const cursorPos = el.selectionStart;
+    state.deltaManualGross = el.value;
+    render();
+    const nextInp = document.getElementById('delta-manual-gross');
+    if (nextInp) {
+      nextInp.focus();
+      if (typeof cursorPos === 'number') nextInp.setSelectionRange(cursorPos, cursorPos);
+    }
+    return;
+  }
+
   // Settings numeric/date/text inputs (debounced cloud save, zero focus loss!)
   const settingKey = el.dataset?.settingInput;
   if (settingKey) {
@@ -5640,6 +5702,23 @@ document.addEventListener('change', (e) => {
     state.modal.bulk[bulkField] =
       bulkField === 'breakMinutes' || bulkField === 'paidHours' ? Number(el.value || 0) : el.value;
     if (bulkField !== 'note' && bulkField !== 'templateName') render();
+    return;
+  }
+
+  const deltaCtrl = el.dataset?.deltaControl;
+  if (deltaCtrl === 'month') {
+    state.deltaMonthKey = el.value;
+    render();
+    return;
+  }
+  if (deltaCtrl === 'yearA') {
+    state.deltaYearA = Number(el.value) || 2025;
+    render();
+    return;
+  }
+  if (deltaCtrl === 'yearB') {
+    state.deltaYearB = Number(el.value) || 2026;
+    render();
     return;
   }
 
