@@ -718,6 +718,45 @@ button:disabled {
   background: var(--md-tertiary);
 }
 
+.status-dot.pending {
+  background: #e69d00;
+}
+
+.status-dot.cached {
+  background: var(--md-secondary);
+}
+
+.status-dot.error {
+  background: var(--md-error);
+}
+
+.autosave-indicator {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--md-on-surface-variant);
+  padding: 4px 10px;
+  border-radius: var(--md-shape-full);
+  background: var(--md-surface-low);
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--md-duration-fast) ease;
+}
+
+.autosave-indicator[data-state='saving'] {
+  opacity: 1;
+}
+
+.autosave-indicator[data-state='saved'] {
+  opacity: 1;
+  color: var(--md-primary);
+}
+
+.autosave-indicator[data-state='error'] {
+  opacity: 1;
+  color: var(--md-error);
+}
+
 /* ==========================================================================
    M3 Expressive Buttons & Connected Button Groups
    ========================================================================== */
@@ -2096,6 +2135,23 @@ button:disabled {
   filter: brightness(1.06);
 }
 
+.snackbar-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--md-shape-full);
+  color: inherit;
+  opacity: 0.8;
+  flex-shrink: 0;
+}
+
+.snackbar-dismiss:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.14);
+}
+
 /* Mobile Floating Bottom Navigation Bar */
 .mobile-nav {
   display: none;
@@ -3419,6 +3475,30 @@ button:disabled {
     left: 12px;
     top: 12px;
     bottom: auto;
+  }
+
+  /* Prevent iOS Safari auto-zoom on focused inputs */
+  .m3-input,
+  .m3-select,
+  .m3-textarea,
+  .search-input,
+  .audit-input {
+    font-size: 16px;
+  }
+
+  .search-input {
+    min-height: 40px;
+    height: auto;
+  }
+
+  .audit-input {
+    min-height: 40px;
+    min-width: 100px;
+  }
+
+  .autosave-indicator {
+    font-size: 0.72rem;
+    padding: 3px 8px;
   }
 
   .shift-card {
