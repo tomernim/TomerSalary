@@ -54,6 +54,8 @@ export const ENTRY_TYPE_MAP = Object.fromEntries(ENTRY_TYPES.map((e) => [e.id, e
 export const ENTRY_TYPE_IDS = ENTRY_TYPES.map((e) => e.id);
 
 export const ISRAEL_LABOR_LAW_2026 = {
+  sourceUrl: 'https://www.btl.gov.il/Mediniyut/GeneralData/Pages/default.aspx',
+  verifiedOn: '2026-12-30',
   MIN_WAGE_HOURLY: 35.4,
   MIN_WAGE_MONTHLY: 6443.85,
   MIN_WAGE_DAILY_5DAY: 297.41,
@@ -86,6 +88,8 @@ export const ISRAEL_LABOR_LAW_2026 = {
 };
 
 export const SECURITY_SECTOR_LAW_2026 = {
+  sourceUrl: 'https://www.gov.il/he/departments/topics/extension_orders',
+  verifiedOn: '2026-12-30',
   // 36-hour fixed weekly rest window (Section 9, 2022 Extension Order, effective 01.09.2022)
   // Saturday rest: Friday 16:00 -> Sunday 04:00 (shifted ±1 day for Friday/Sunday rest)
   WEEKEND_START_MIN: 16 * 60,      // 16:00 on eve day (Friday)
@@ -533,6 +537,110 @@ export function sanitizeShiftForStorage(rawShift = {}, settings = {}) {
     out.paidHours = paidHours;
   }
   return out;
+}
+
+export const PAYSLIP_AUDIT_KEYS = [
+  'totalHours',
+  'workPay',
+  'havraaPay',
+  'travelPay',
+  'grossTotal',
+  'incomeTax',
+  'btlTotal',
+  'pensionEmployee',
+  'khEmployee',
+  'netSalary',
+];
+
+const PAYSLIP_AUDIT_KEY_SET = new Set(PAYSLIP_AUDIT_KEYS);
+const AUDIT_MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/**
+ * Validate and sanitize payslip audit comparison inputs stored in localStorage / JSON backups.
+ * Guards against prototype pollution, invalid month keys, unknown fields, and non-finite numbers.
+ */
+export function sanitizePayslipAudit(rawAudit) {
+  if (!rawAudit || typeof rawAudit !== 'object' || Array.isArray(rawAudit)) return {};
+  const clean = {};
+  let count = 0;
+  for (const [monthKey, entry] of Object.entries(rawAudit)) {
+    if (count >= 240) break;
+    if (!AUDIT_MONTH_KEY_RE.test(monthKey)) continue;
+    const year = Number(monthKey.slice(0, 4));
+    if (year < 2020 || year > 2050) continue;
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+
+    const cleanMonth = {};
+    for (const [k, v] of Object.entries(entry)) {
+      if (!PAYSLIP_AUDIT_KEY_SET.has(k)) continue;
+      if (v === '' || v === null || v === undefined || typeof v === 'boolean' || typeof v === 'object') {
+        continue;
+      }
+      const num = Number(v);
+      const maxVal = k === 'totalHours' ? 744 : 10000000;
+      if (!Number.isFinite(num) || num < 0 || num > maxVal) continue;
+      cleanMonth[k] = String(Math.round((num + Number.EPSILON) * 100) / 100);
+    }
+    if (Object.keys(cleanMonth).length > 0) {
+      clean[monthKey] = cleanMonth;
+      count += 1;
+    }
+  }
+  return clean;
+}
+
+/**
+ * Build a complete version 3 JSON backup payload (settings, shifts, custom templates, payslipAudit).
+ */
+export function buildBackupPayload({
+  settings,
+  shifts,
+  customTemplates,
+  payslipAudit,
+  exportedAt,
+} = {}) {
+  return {
+    app: 'TomerSalary',
+    version: 3,
+    exportedAt: exportedAt || new Date().toISOString(),
+    settings: normalizeSettings(settings),
+    shifts: Array.isArray(shifts) ? shifts : [],
+    customTemplates: sanitizeCustomTemplates(customTemplates || []),
+    payslipAudit: sanitizePayslipAudit(payslipAudit),
+  };
+}
+
+/**
+ * Parse and sanitize a JSON backup payload (backward compatible with v1/v2 backups without payslipAudit).
+ * Returns null if the payload structure is invalid.
+ */
+export function parseBackupPayload(parsed, fallbackSettings = DEFAULT_SETTINGS) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !Array.isArray(parsed.shifts)) {
+    return null;
+  }
+  const validSettings =
+    parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+      ? clampSettingsPatch(parsed.settings)
+      : null;
+  const shiftSettings = validSettings || fallbackSettings;
+  const validShifts = parsed.shifts
+    .map((sh) => sanitizeShiftForStorage(sh, shiftSettings))
+    .filter(Boolean);
+  const rawTemplates = Array.isArray(parsed.customTemplates)
+    ? parsed.customTemplates
+    : Array.isArray(parsed.settings?.customTemplates)
+      ? parsed.settings.customTemplates
+      : [];
+  const validTemplates = sanitizeCustomTemplates(rawTemplates);
+  const validAudit = sanitizePayslipAudit(parsed.payslipAudit);
+  return {
+    version: Number(parsed.version || 1),
+    settings: validSettings,
+    shifts: validShifts,
+    customTemplates: validTemplates,
+    payslipAudit: validAudit,
+    auditMonthCount: Object.keys(validAudit).length,
+  };
 }
 
 /**
