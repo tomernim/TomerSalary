@@ -80,11 +80,31 @@ function buildYearMonthlySummaries(shifts, settings, year) {
   return { payrollAll, months };
 }
 
+function safeHttpsUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return '';
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function renderConstantsProvenance(meta) {
+  if (!meta) return '';
+  const url = safeHttpsUrl(meta.sourceUrl);
+  const label = escapeHtml(meta.sourceLabel || 'רשות המסים וביטוח לאומי');
+  const sourceHtml = url
+    ? `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`
+    : label;
+  return `<p class="constants-provenance">נתונים מעודכנים ל־${escapeHtml(meta.verifiedOn || '2026-12-30')} לפי ${sourceHtml} (שנת מס ${meta.year})</p>`;
+}
+
 function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
   const s = normalizeSettings(settings);
   const isSecurity = s.employmentSector === 'security';
   const { months } = buildYearMonthlySummaries(shifts, s, annualYear);
-  const annual = calculateAnnualTaxSummary(months, s);
+  const annual = calculateAnnualTaxSummary(months, s, annualYear);
 
   const maxGross = Math.max(1000, ...months.map((m) => m.totals.grandTotalPay));
   const totalShifts = months.reduce((acc, m) => acc + m.workShiftCount, 0);
@@ -171,6 +191,17 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
       </div>
 
       ${
+        annual.constantsMeta?.provisional && annual.constantsMeta.provisionalWarning
+          ? `<div class="insight-banner warning" style="margin-top:14px;margin-bottom:0">
+              <span class="icon">${ICONS.warning}</span>
+              <div>
+                <strong>${escapeHtml(annual.constantsMeta.provisionalWarning)}</strong>
+                <span>${escapeHtml(annual.constantsMeta.note || '')}</span>
+              </div>
+            </div>`
+          : ''
+      }
+      ${
         annual.estimatedTaxRefund > 20
           ? `<div class="insight-banner info" style="margin-top:14px;margin-bottom:0">
               <span class="icon">${ICONS.receipt}</span>
@@ -181,6 +212,7 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
             </div>`
           : ''
       }
+      ${renderConstantsProvenance(annual.constantsMeta)}
     </section>
 
     <!-- 12-Month Visual Chart -->
@@ -499,6 +531,18 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
       </div>
 
       ${
+        net.constantsMeta?.provisional && net.constantsMeta.provisionalWarning
+          ? `<div class="insight-banner warning" style="margin-bottom:14px">
+              <span class="icon">${ICONS.warning}</span>
+              <div>
+                <strong>${escapeHtml(net.constantsMeta.provisionalWarning)}</strong>
+                <span>${escapeHtml(net.constantsMeta.note || '')}</span>
+              </div>
+            </div>`
+          : ''
+      }
+
+      ${
         monthShifts.length === 0
           ? `<div class="insight-banner info" style="margin-bottom:14px">
               <span class="icon">${ICONS.info}</span>
@@ -629,6 +673,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
             </div>`
           : ''
       }</div>
+      ${renderConstantsProvenance(net.constantsMeta)}
     </section>
   `;
 }
