@@ -22,6 +22,8 @@
 import { getIsraeliHolidayInfo, getLocalTodayYMD } from './israeliHolidays.js';
 
 export const PREFERRED_WORK_2026 = {
+  sourceUrl: 'https://www.btl.gov.il/benefits/Demobilized_Soldier/Pages/default.aspx',
+  verifiedOn: '2026-12-30',
   FULL_GRANT_ILS: 11461,                       // Effective 01.01.2026 (Bituach Leumi)
   AGRICULTURE_PARTIAL_GRANT_ILS: 7641,         // 4 full months / 100 days in agriculture & packing houses
   UNEMPLOYMENT_BENCHMARK_DAYS: 138,            // Section 174(c) denominator for grant & unemployment deduction
