@@ -29,6 +29,62 @@ const ilsFormatter = new Intl.NumberFormat('he-IL', {
   maximumFractionDigits: 2,
 });
 
+const dateDotFormatter = new Intl.DateTimeFormat('he-IL', {
+  timeZone: 'Asia/Jerusalem',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const timeHMFormatter = new Intl.DateTimeFormat('he-IL', {
+  timeZone: 'Asia/Jerusalem',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+/**
+ * Format a finite number using he-IL Intl formatting (non-finite -> '0').
+ */
+export function formatNumberIL(num, { minFractionDigits = 0, maxFractionDigits = 2 } = {}) {
+  const n = Number(num);
+  if (!Number.isFinite(n)) return '0';
+  return new Intl.NumberFormat('he-IL', {
+    minimumFractionDigits: minFractionDigits,
+    maximumFractionDigits: maxFractionDigits,
+  }).format(n === 0 ? 0 : n);
+}
+
+/**
+ * Format a YYYY-MM-DD date as DD.MM.YYYY in Asia/Jerusalem using Intl.
+ * Returns '—' for invalid input.
+ */
+export function formatDateDotIL(ymd) {
+  const str = String(ymd || '').trim();
+  if (!isValidYMDString(str)) return '—';
+  const [y, m, d] = str.split('-').map(Number);
+  const parts = dateDotFormatter.formatToParts(new Date(Date.UTC(y, m - 1, d, 12)));
+  const day = parts.find((p) => p.type === 'day')?.value || String(d).padStart(2, '0');
+  const month = parts.find((p) => p.type === 'month')?.value || String(m).padStart(2, '0');
+  const year = parts.find((p) => p.type === 'year')?.value || String(y);
+  return `${day}.${month}.${year}`;
+}
+
+/**
+ * Format a Date, epoch ms, or ISO timestamp as HH:MM in Asia/Jerusalem using Intl.
+ * Returns '' for invalid input.
+ */
+export function formatTimeHMJerusalem(dateOrMs) {
+  if (dateOrMs === null || dateOrMs === undefined || dateOrMs === '') return '';
+  const dt = dateOrMs instanceof Date ? dateOrMs : new Date(dateOrMs);
+  if (!Number.isFinite(dt.getTime())) return '';
+  const parts = timeHMFormatter.formatToParts(dt);
+  let hour = parts.find((p) => p.type === 'hour')?.value || '00';
+  const minute = parts.find((p) => p.type === 'minute')?.value || '00';
+  if (hour === '24') hour = '00';
+  return `${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
+}
+
 /**
  * Round a finite number to the nearest integer using half-away-from-zero semantics.
  * Never returns -0; non-finite values return 0.

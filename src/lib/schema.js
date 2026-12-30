@@ -15,7 +15,7 @@ import {
   sanitizeShiftForStorage,
 } from './israeliLaborLaw.js';
 import { isValidYMDString } from './israeliHolidays.js';
-import { fromAgorot, toAgorot } from './money.js';
+import { fromAgorot, toAgorot, formatTimeHMJerusalem } from './money.js';
 
 export const SCHEMA_VERSION = 3;
 export const LEGACY_EPOCH_ISO = '1970-01-01T00:00:00.000Z';
@@ -759,8 +759,7 @@ export function migrateBackup(parsed, fallbackSettings = DEFAULT_SETTINGS) {
 function formatSyncTimeHM(isoOrMs) {
   const iso = normalizeIsoTimestamp(isoOrMs, null);
   if (!iso) return '';
-  const d = new Date(iso);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return formatTimeHMJerusalem(iso);
 }
 
 /**

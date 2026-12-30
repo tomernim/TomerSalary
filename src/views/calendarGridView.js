@@ -13,15 +13,8 @@ import {
 } from '../lib/israeliLaborLaw.js';
 import { getIsraeliHolidayInfo } from '../lib/israeliHolidays.js';
 import { ICONS } from '../lib/icons.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+import { escapeHtml } from '../lib/escape.js';
+import { formatNumberIL } from '../lib/money.js';
 
 function formatYMD(year, month, day) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -50,13 +43,37 @@ function formatChipLabel(shift) {
   if (et === 'work') {
     const startShort = String(shift.startTime || '').slice(0, 5);
     const endShort = String(shift.endTime || '').slice(0, 5);
-    return `<bdi class="ltr-inline">${escapeHtml(startShort)}–${escapeHtml(endShort)}</bdi>`;
+    const cues = [];
+    if (shift.restMinutesCount > 0 || shift.statutoryHolidayMinutesCount > 0 || shift.dayType === 'holiday' || shift.dayType === 'shabbat') {
+      cues.push('שבת/חג');
+    } else if (shift.isNightShift) {
+      cues.push('לילה');
+    }
+    if (shift.otMinutes > 0) cues.push('ש״נ');
+    const cueHtml = cues.length > 0 ? ` <span class="sr-only">(${cues.join(', ')})</span>` : '';
+    const badge = cues.length > 0 ? `<span class="cal-chip-cue" aria-hidden="true">${cues[0] === 'שבת/חג' ? '★' : cues[0] === 'לילה' ? '☾' : '+'}</span>` : '';
+    return `${badge}<bdi class="ltr-inline">${escapeHtml(startShort)}–${escapeHtml(endShort)}</bdi>${cueHtml}`;
   }
   const meta = ENTRY_TYPE_MAP[et];
   if (et === 'sick' && Number.isFinite(shift.sickPayRate)) {
     return `${escapeHtml(meta?.shortLabel || 'מחלה')} ${Math.round(shift.sickPayRate * 100)}%`;
   }
   return escapeHtml(meta?.shortLabel || et);
+}
+
+function formatShiftAriaLabel(shift, ymd) {
+  const et = shift.entryType || 'work';
+  const payText = et === 'miluim' ? 'מילואים' : formatCurrencyILS(shift.totalPay);
+  if (et === 'work') {
+    const tags = [];
+    if (shift.restMinutesCount > 0 || shift.statutoryHolidayMinutesCount > 0 || shift.dayType === 'holiday' || shift.dayType === 'shabbat') tags.push('שבת/חג');
+    if (shift.isNightShift) tags.push('לילה');
+    if (shift.otMinutes > 0) tags.push('שעות נוספות');
+    const tagStr = tags.length > 0 ? `, ${tags.join(', ')}` : '';
+    return `משמרת ${ymd}, ${shift.startTime}–${shift.endTime}, ${formatMinutesToHM(shift.netMinutes)} שעות, ${payText}${tagStr}`;
+  }
+  const label = ENTRY_TYPE_MAP[et]?.label || et;
+  return `${label} ${ymd}, ${formatMinutesToHM(shift.netMinutes)} שעות, ${payText}`;
 }
 
 function formatChipCompactLabel(shift) {
@@ -75,7 +92,7 @@ function formatChipCompactLabel(shift) {
 function formatCompactShekel(amount) {
   const rounded = Math.round(Number(amount || 0));
   if (rounded >= 10000) return `${(rounded / 1000).toFixed(1)}k₪`;
-  return `₪${rounded.toLocaleString('en-US')}`;
+  return `₪${formatNumberIL(rounded, { maxFractionDigits: 0 })}`;
 }
 
 export function renderCalendarGridView({ viewYear, viewMonth, shifts, settings, todayYmd }) {
@@ -136,7 +153,7 @@ export function renderCalendarGridView({ viewYear, viewMonth, shifts, settings, 
   }
 
   return `
-    <div class="cal-card" aria-label="לוח משמרות חודשי ${HEBREW_MONTHS[viewMonth - 1]} ${viewYear}">
+    <div class="cal-card" role="region" aria-label="לוח משמרות חודשי ${HEBREW_MONTHS[viewMonth - 1]} ${viewYear}">
       <div class="cal-weekdays" aria-hidden="true">
         ${HEBREW_DAYS_SHORT.map(
           (lbl, idx) => `<div class="cal-weekday-head ${idx === 6 ? 'is-shabbat' : ''}">יום ${lbl}</div>`,
@@ -202,6 +219,7 @@ export function renderCalendarGridView({ viewYear, viewMonth, shifts, settings, 
                           class="cal-chip ${getChipToneClass(sh)} tabular"
                           data-action="edit-shift"
                           data-id="${escapeHtml(sh.id)}"
+                          aria-label="${escapeHtml(formatShiftAriaLabel(sh, cell.ymd))}"
                           title="${escapeHtml(sh.note || formatCurrencyILS(sh.totalPay))}"
                         >
                           <span class="cal-chip-label cal-chip-label-full">${formatChipLabel(sh)}</span>

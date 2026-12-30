@@ -16,15 +16,7 @@ import {
 } from '../lib/israeliLaborLaw.js';
 import { getIsraeliHolidayInfo } from '../lib/israeliHolidays.js';
 import { ICONS } from '../lib/icons.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+import { escapeHtml } from '../lib/escape.js';
 
 function formatYMD(year, month, day) {
   return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
@@ -125,7 +117,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
           </button>
         </div>
 
-        <form id="bulk-shift-form">
+        <form id="bulk-shift-form" novalidate>
           ${bulk.error ? `<div class="error-box" role="alert">${escapeHtml(bulk.error)}</div>` : ''}
 
           <!-- Entry Type Selector -->
@@ -178,7 +170,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
                     data-id="${escapeHtml(tpl.id)}"
                   >
                     <span class="icon" style="width:14px;height:14px">${ICONS.bookmark}</span>
-                    <span>${escapeHtml(tpl.name)}</span>
+                    <span><bdi>${escapeHtml(tpl.name)}</bdi></span>
                     <bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi>
                   </button>
                   <button
@@ -209,7 +201,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
           <div class="field-row-2">
             <div class="field-group">
               <label class="field-label" for="bulk-break">הפסקה (דקות)</label>
-              <input id="bulk-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(bulk.breakMinutes || 0)}" data-bulk-field="breakMinutes" />
+              <input id="bulk-break" class="m3-input tabular" dir="ltr" type="number" min="0" max="240" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(bulk.breakMinutes || 0)}" data-bulk-field="breakMinutes" />
             </div>
             <div class="field-group">
               <label class="field-label">סוג הפסקה</label>
@@ -249,7 +241,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
             !isMiluim
               ? `<div class="field-group">
                   <label class="field-label" for="bulk-paid-hours">שעות משולמות ליום</label>
-                  <input id="bulk-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" enterkeyhint="next" value="${escapeHtml(bulk.paidHours ?? getDefaultLeaveDayHours(s))}" data-bulk-field="paidHours" />
+                  <input id="bulk-paid-hours" class="m3-input tabular" dir="ltr" type="number" min="0.5" max="24" step="any" inputmode="decimal" enterkeyhint="next" value="${escapeHtml(bulk.paidHours ?? getDefaultLeaveDayHours(s))}" data-bulk-field="paidHours" />
                 </div>`
               : ''
           }
@@ -316,6 +308,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
               maxlength="40"
               enterkeyhint="done"
               placeholder="שם לתבנית אישית (למשל: בוקר שער צפוני)"
+              aria-label="שם לתבנית משמרת אישית"
               value="${escapeHtml(bulk.templateName || '')}"
               data-bulk-field="templateName"
             />

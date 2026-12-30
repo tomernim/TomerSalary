@@ -1,5 +1,5 @@
 /* Sachar+ Offline-First PWA Service Worker (GitHub Pages subpath-safe) */
-const CACHE_NAME = 'sachar-pwa-v4';
+const CACHE_NAME = 'sachar-pwa-v5';
 const APP_SHELL = [
   './',
   './index.html',
@@ -10,11 +10,31 @@ const APP_SHELL = [
   './icons/icon-512.png',
 ];
 
+async function precacheBuildAssets(cache) {
+  try {
+    const res = await fetch('./asset-manifest.json', { cache: 'no-store' });
+    if (!res || !res.ok) return;
+    const assets = await res.json();
+    if (!Array.isArray(assets)) return;
+    const safeAssets = assets.filter(
+      (p) => typeof p === 'string' && p.startsWith('./assets/'),
+    );
+    if (safeAssets.length > 0) {
+      await cache.addAll(safeAssets);
+    }
+  } catch {
+    // Non-fatal in dev mode (where asset-manifest.json does not exist)
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(APP_SHELL))
+      .then(async (cache) => {
+        await cache.addAll(APP_SHELL);
+        await precacheBuildAssets(cache);
+      })
       .catch(() => {}),
   );
 });

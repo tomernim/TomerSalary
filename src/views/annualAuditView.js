@@ -17,15 +17,9 @@ import {
 import { calculateAnnualTaxSummary } from '../lib/israeliNetSalary.js';
 import { getLocalTodayYMD } from '../lib/israeliHolidays.js';
 import { ICONS } from '../lib/icons.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
+import { escapeHtml, safeHttpsUrl } from '../lib/escape.js';
+import { formatDateDotIL } from '../lib/money.js';
+import { buildForm106Rows, evaluatePayslipComparison } from '../lib/payslipDiff.js';
 
 function addMonthsEndOfMonth(ymd, monthsToAdd) {
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(String(ymd))) return null;
@@ -35,12 +29,6 @@ function addMonthsEndOfMonth(ymd, monthsToAdd) {
   const nm = (totalMonths % 12) + 1;
   const lastDay = new Date(Date.UTC(ny, nm, 0)).getUTCDate();
   return `${ny}-${String(nm).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-}
-
-function formatYMDDisplay(ymd) {
-  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(String(ymd))) return '—';
-  const [y, m, d] = String(ymd).split('-');
-  return `${d}.${m}.${y}`;
 }
 
 function buildYearMonthlySummaries(shifts, settings, year) {
@@ -80,16 +68,6 @@ function buildYearMonthlySummaries(shifts, settings, year) {
   return { payrollAll, months };
 }
 
-function safeHttpsUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return '';
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === 'https:' ? parsed.href : '';
-  } catch {
-    return '';
-  }
-}
-
 function renderConstantsProvenance(meta) {
   if (!meta) return '';
   const url = safeHttpsUrl(meta.sourceUrl);
@@ -105,6 +83,7 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
   const isSecurity = s.employmentSector === 'security';
   const { months } = buildYearMonthlySummaries(shifts, s, annualYear);
   const annual = calculateAnnualTaxSummary(months, s, annualYear);
+  const form106Rows = buildForm106Rows(annual, months);
 
   const maxGross = Math.max(1000, ...months.map((m) => m.totals.grandTotalPay));
   const totalShifts = months.reduce((acc, m) => acc + m.workShiftCount, 0);
@@ -139,10 +118,10 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
       const [ty, tm] = todayYmd.split('-').map(Number);
       const [ey, em] = soldierExpiryYmd.split('-').map(Number);
       const monthsLeft = Math.max(0, (ey - ty) * 12 + (em - tm));
-      soldierStatusText = `בתוקף עד ${formatYMDDisplay(soldierExpiryYmd)} (נותרו כ-${monthsLeft} חודשים, שווי 484 ₪ לחודש)`;
+      soldierStatusText = `בתוקף עד ${formatDateDotIL(soldierExpiryYmd)} (נותרו כ-${monthsLeft} חודשים, שווי 484 ₪ לחודש)`;
     } else {
       soldierExpired = true;
-      soldierStatusText = `פג תוקף ב-${formatYMDDisplay(soldierExpiryYmd)} — ודא שעדכנת את נקודות הזיכוי בהגדרות`;
+      soldierStatusText = `פג תוקף ב-${formatDateDotIL(soldierExpiryYmd)} — ודא שעדכנת את נקודות הזיכוי בהגדרות`;
     }
   }
 
@@ -156,16 +135,44 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
           <span class="card-header-meta">${totalShifts} משמרות</span>
           <span class="card-header-meta">${formatMinutesToHM(totalNetMin)} שעות</span>
         </div>
-        <div class="month-nav" role="group" aria-label="בחירת שנת מס">
-          <button type="button" class="icon-btn" data-action="step-annual-year" data-delta="-1" title="שנה קודמת" aria-label="שנה קודמת">
-            <span class="icon">${ICONS.chevronRight}</span>
-          </button>
-          <span class="month-nav-label tabular">${annualYear}</span>
-          <button type="button" class="icon-btn" data-action="step-annual-year" data-delta="1" title="שנה הבאה" aria-label="שנה הבאה">
-            <span class="icon">${ICONS.chevronLeft}</span>
-          </button>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+          <div class="month-nav" role="group" aria-label="בחירת שנת מס">
+            <button type="button" class="icon-btn" data-action="step-annual-year" data-delta="-1" title="שנה קודמת" aria-label="שנה קודמת">
+              <span class="icon">${ICONS.chevronRight}</span>
+            </button>
+            <span class="month-nav-label tabular">${annualYear}</span>
+            <button type="button" class="icon-btn" data-action="step-annual-year" data-delta="1" title="שנה הבאה" aria-label="שנה הבאה">
+              <span class="icon">${ICONS.chevronLeft}</span>
+            </button>
+          </div>
+          <div class="no-print" style="display:flex;flex-wrap:wrap;gap:6px">
+            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-106-csv" title="ייצא טופס 106 לקובץ אקסל">
+              <span class="icon">${ICONS.download}</span>
+              <span>ייצוא 106 לאקסל</span>
+            </button>
+            <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="print-report" title="הדפס דוח טופס 106">
+              <span class="icon">${ICONS.print}</span>
+              <span>הדפס דוח</span>
+            </button>
+          </div>
         </div>
       </div>
+
+      ${
+        totalShifts === 0 && annual.activeMonths === 0
+          ? `<div class="insight-banner info no-print" style="margin-bottom:14px">
+              <span class="icon">${ICONS.info}</span>
+              <div style="flex:1">
+                <strong>אין נתוני שכר לשנת ${annualYear}</strong>
+                <span>הוסף משמרות כדי לבנות סיכום שנתי (טופס 106) וחישוב החזר מס משוער.</span>
+              </div>
+              <div class="chip-row" style="align-items:center">
+                <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift">הוסף משמרת</button>
+                <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="set-tab" data-tab="dashboard">עבור למשמרות</button>
+              </div>
+            </div>`
+          : ''
+      }
 
       <div class="kpi-grid annual-kpi-grid tabular">
         <div class="kpi-card">
@@ -225,11 +232,12 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
         </div>
       </div>
 
-      <div class="annual-chart tabular" role="list" aria-label="עמודות שכר לפי חודשים">
+      <div class="annual-chart tabular" role="group" aria-label="עמודות שכר לפי חודשים">
         ${months
           .map((m) => {
             const grossH = m.totals.grandTotalPay > 0 ? Math.max(6, Math.round((m.totals.grandTotalPay / maxGross) * 100)) : 0;
             const netH = m.netEstimate.netSalary > 0 ? Math.max(4, Math.round((m.netEstimate.netSalary / maxGross) * 100)) : 0;
+            const barAria = `${HEBREW_MONTHS[m.month - 1]} ${annualYear}: ברוטו ${formatCurrencyILS(m.totals.grandTotalPay)}, נטו ${formatCurrencyILS(m.netEstimate.netSalary)}`;
             return `
             <button
               type="button"
@@ -237,7 +245,8 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
               data-action="jump-to-month"
               data-year="${annualYear}"
               data-month="${m.month}"
-              title="${HEBREW_MONTHS[m.month - 1]} ${annualYear}: ברוטו ${formatCurrencyILS(m.totals.grandTotalPay)}, נטו ${formatCurrencyILS(m.netEstimate.netSalary)}"
+              aria-label="${escapeHtml(barAria)}"
+              title="${escapeHtml(barAria)}"
             >
               <span class="annual-bar-val">${m.totals.grandTotalPay > 0 ? `${Math.round((m.totals.grandTotalPay / 1000) * 10) / 10}k` : ''}</span>
               <span class="annual-bar-track">
@@ -334,6 +343,47 @@ function renderAnnualSummarySubTab({ shifts, settings, annualYear }) {
       </div>
     </section>
 
+    <!-- Form 106 Annual Component Breakdown -->
+    <section class="surface-card" style="margin-bottom:16px" aria-label="פירוט רכיבי טופס 106 שנתי">
+      <div class="card-header">
+        <h2>פירוט רכיבי טופס 106 שנתי (${annualYear})</h2>
+        <span class="card-header-meta tabular">${annual.activeMonths} חודשים פעילים</span>
+      </div>
+      <div class="law-table-wrap">
+        <table class="law-table audit-table tabular">
+          <thead>
+            <tr>
+              <th>רכיב בטופס 106</th>
+              <th>סוג</th>
+              <th>סכום שנתי (₪)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${form106Rows
+              .map((row) => {
+                const groupLabel =
+                  row.group === 'income'
+                    ? 'הכנסה'
+                    : row.group === 'deduction'
+                      ? 'ניכוי עובד'
+                      : row.group === 'employer'
+                        ? 'הפרשת מעסיק'
+                        : row.group === 'summary'
+                          ? 'נטו'
+                          : 'חישוב מס';
+                return `
+                  <tr class="${row.bold ? 'audit-row-bold' : ''}">
+                    <td>${escapeHtml(row.label)}</td>
+                    <td><span class="card-header-meta">${groupLabel}</span></td>
+                    <td class="${row.key === 'netSalary' ? 'text-primary' : ''}"><strong>${formatCurrencyILS(row.amount)}</strong></td>
+                  </tr>`;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Monthly Table -->
     <section class="surface-card" aria-label="טבלת חודשים שנתית">
       <div class="card-header">
@@ -415,98 +465,49 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
   const t = summary.totals;
   const net = summary.netEstimate;
   const inputs = auditInputs[monthKey] || {};
+  const comparison = evaluatePayslipComparison({ summary, settings: s, inputs });
+  const { rows, filledCount, flaggedCount, actualGross, actualNet, hints: diagnostics } = comparison;
 
-  const rows = [
-    { key: 'totalHours', label: 'סה"כ שעות עבודה', expected: Number(t.totalNetHours.toFixed(2)), unit: 'hours', kind: 'income' },
-    { key: 'workPay', label: 'שכר עבודה (כולל נוספות ושבת)', expected: t.workPay, unit: 'ils', kind: 'income' },
-    { key: 'havraaPay', label: 'דמי הבראה חודשיים', expected: t.havraaPay, unit: 'ils', kind: 'income' },
-    { key: 'travelPay', label: 'דמי נסיעות', expected: t.travelPay, unit: 'ils', kind: 'income' },
-    { key: 'grossTotal', label: 'סה"כ ברוטו בתלוש', expected: t.grandTotalPay, unit: 'ils', kind: 'income', bold: true },
-    { key: 'incomeTax', label: 'ניכוי מס הכנסה', expected: net.incomeTax, unit: 'ils', kind: 'deduction' },
-    { key: 'btlTotal', label: 'ניכוי ביטוח לאומי ובריאות', expected: net.btlTotal, unit: 'ils', kind: 'deduction' },
-    { key: 'pensionEmployee', label: 'ניכוי פנסיה (עובד)', expected: net.pensionEmployee, unit: 'ils', kind: 'deduction' },
-    { key: 'khEmployee', label: 'ניכוי קרן השתלמות (עובד)', expected: net.khEmployee, unit: 'ils', kind: 'deduction' },
-    { key: 'netSalary', label: 'נטו לתשלום בבנק', expected: net.netSalary, unit: 'ils', kind: 'income', bold: true },
-  ];
+  const savedHistoryEntries = Object.entries(auditInputs || {})
+    .filter(([mk, data]) => /^\d{4}-(0[1-9]|1[0-2])$/.test(mk) && data && typeof data === 'object' && Object.keys(data).length > 0)
+    .sort(([a], [b]) => b.localeCompare(a));
 
-  // Evaluate diagnostics based on entered discrepancies
-  const diagnostics = [];
-  const getActual = (k) => {
-    const raw = inputs[k];
-    if (raw === '' || raw === undefined || raw === null) return null;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : null;
+  const renderAuditHistoryHtml = () => {
+    if (savedHistoryEntries.length === 0) return '';
+    return `
+      <section class="surface-card" style="margin-top:16px" aria-label="היסטוריית בדיקות תלוש שמורות">
+        <div class="card-header">
+          <h2>היסטוריית בדיקות תלוש שמורות</h2>
+          <span class="card-header-meta tabular">${savedHistoryEntries.length} חודשים</span>
+        </div>
+        <div class="audit-history-list">
+          ${savedHistoryEntries
+            .map(([mk, data]) => {
+              const [hy, hm] = mk.split('-').map(Number);
+              const fieldsCount = Object.values(data).filter((v) => v !== '' && v !== null && v !== undefined).length;
+              const isCurrent = mk === monthKey;
+              return `
+                <div class="audit-history-row ${isCurrent ? 'is-current' : ''}">
+                  <div>
+                    <strong>${HEBREW_MONTHS[hm - 1]} ${hy}</strong>
+                    <div class="payslip-deduction-meta tabular">${fieldsCount} סעיפים הוזנו${isCurrent ? ' · מוצג כעת' : ''}</div>
+                  </div>
+                  <div class="chip-row">
+                    ${
+                      !isCurrent
+                        ? `<button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="audit-jump-month" data-year="${hy}" data-month="${hm}">פתח השוואה</button>`
+                        : ''
+                    }
+                    <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="audit-clear-month" data-month-key="${mk}">נקה</button>
+                  </div>
+                </div>`;
+            })
+            .join('')}
+        </div>
+        <p class="constants-provenance">הערכים נשמרים מקומית ובקובץ הגיבוי (JSON v4).</p>
+      </section>
+    `;
   };
-
-  const actualNet = getActual('netSalary');
-  const actualGross = getActual('grossTotal');
-  const actualWork = getActual('workPay');
-  const actualHavraa = getActual('havraaPay');
-  const actualTravel = getActual('travelPay');
-  const actualPension = getActual('pensionEmployee');
-  const actualKH = getActual('khEmployee');
-  const actualHours = getActual('totalHours');
-
-  if (actualHours !== null && actualHours < t.totalNetHours - 0.5) {
-    diagnostics.push({
-      severity: 'warning',
-      title: `חוסר של ${(t.totalNetHours - actualHours).toFixed(2)} שעות בתלוש המעסיק`,
-      detail: isSecurity
-        ? 'בדוק האם המעסיק ניכה הפסקות למרות שנשארת בעמדה (אסור בצו האבטחה) או שלא דווחה משמרת / מטווח.'
-        : 'השווה את דוח הנוכחות מול רשימת המשמרות שלך כדי לאתר משמרת חסרה או עיגול שעות.',
-    });
-  }
-  if (actualWork !== null && actualWork < t.workPay - 25) {
-    const gap = t.workPay - actualWork;
-    diagnostics.push({
-      severity: 'warning',
-      title: `פער של ${formatCurrencyILS(gap)} בשכר העבודה`,
-      detail:
-        t.totalRestMinutes > 0 && isSecurity
-          ? 'בדוק שהמעסיק חישב את כל חלון השבת הקבוע באבטחה (שישי 16:00 עד ראשון 04:00 ב-150%+) וכן שעות נוספות מעל 42 שעות שבועיות.'
-          : 'בדוק תעריפי שעות נוספות (125%/150%), תקן משמרת לילה (7 שעות) ותוספת שבת/חג.',
-    });
-  }
-  if (isSecurity && t.havraaPay > 10 && actualHavraa !== null && actualHavraa === 0) {
-    diagnostics.push({
-      severity: 'warning',
-      title: 'חסרים דמי הבראה חודשיים בתלוש (צו הרחבה אבטחה)',
-      detail: `בענף השמירה והאבטחה דמי ההבראה משולמים מדי חודש (${formatCurrencyILS(t.havraaPay)} צפוי החודש) — ללא צורך בהמתנה של שנת ותק.`,
-    });
-  }
-  if (t.travelPay > 10 && actualTravel !== null && actualTravel < t.travelPay - 15) {
-    diagnostics.push({
-      severity: 'warning',
-      title: `חוסר בדמי נסיעות (${formatCurrencyILS(t.travelPay - actualTravel)})`,
-      detail: 'בדוק שקיבלת החזר נסיעות עבור כל יום עבודה שבו הגעת עצמאית (עד 22.60 ₪/יום או חופשי חודשי).',
-    });
-  }
-  if (net.pensionEmployee > 10 && actualPension !== null && actualPension === 0) {
-    diagnostics.push({
-      severity: 'info',
-      title: 'לא נוכתה פנסיה בתלוש זה',
-      detail: isSecurity
-        ? 'לפי סעיף 18 בהסכם, ההפקדה לפנסיה מתחילה בתום חודש עבודה אחד (רטרואקטיבית מיום 1). אם עבר חודש — פנה למדור שכר.'
-        : 'אם יש לך קופת פנסיה פעילה קודמת, ההפקדה חייבת להתחיל רטרואקטיבית לאחר 3 חודשים.',
-    });
-  }
-  if (isSecurity && net.khEmployee > 10 && actualKH !== null && actualKH === 0) {
-    diagnostics.push({
-      severity: 'info',
-      title: 'לא נוכתה קרן השתלמות בתלוש זה',
-      detail: 'לפי סעיף 24 בהסכם, קרן ההשתלמות (2.5% עובד + 7.5% מעסיק) מופקדת לאחר חודשיים עבודה רטרואקטיבית מיום 1.',
-    });
-  }
-
-  let filledCount = 0;
-  let flaggedCount = 0;
-  for (const r of rows) {
-    const act = getActual(r.key);
-    if (act === null) continue;
-    filledCount += 1;
-    const tol = r.unit === 'hours' ? 0.15 : 10;
-    if (Math.abs(act - r.expected) > tol) flaggedCount += 1;
-  }
 
   return `
     <section class="surface-card" style="margin-bottom:16px" aria-label="בדיקת תלוש שכר מול המעסיק">
@@ -546,9 +547,13 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
         monthShifts.length === 0
           ? `<div class="insight-banner info" style="margin-bottom:14px">
               <span class="icon">${ICONS.info}</span>
-              <div>
+              <div style="flex:1">
                 <strong>אין משמרות בחודש ${HEBREW_MONTHS[auditMonth - 1]} ${auditYear}</strong>
                 <span>עבור לחודש עם משמרות או הוסף משמרות במסך משמרות כדי להשוות מול תלוש השכר.</span>
+              </div>
+              <div class="chip-row no-print" style="align-items:center">
+                <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="jump-to-month" data-year="${auditYear}" data-month="${auditMonth}">עבור לחודש במשמרות</button>
+                <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="open-add-shift">הוסף משמרת</button>
               </div>
             </div>`
           : ''
@@ -592,13 +597,10 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
             ${rows
               .map((r, idx) => {
                 const rawVal = inputs[r.key] ?? '';
-                const actual = getActual(r.key);
-                const diff = actual !== null ? Math.round((actual - r.expected) * 100) / 100 : null;
-                const tol = r.unit === 'hours' ? 0.15 : 10;
-                const warnTol = r.unit === 'hours' ? 0.5 : 50;
-
+                const diff = r.diff;
                 let statusHtml = `<span class="audit-status-empty" aria-label="ממתין להזנה">—</span>`;
                 let diffText = '—';
+                let diffPctHtml = '';
                 let diffClass = '';
 
                 if (diff !== null) {
@@ -608,18 +610,18 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                       ? `${sign}${diff.toFixed(2)} ש׳`
                       : `${sign}${formatCurrencyILS(diff)}`;
 
-                  // For income: negative diff is bad (employer paid less).
-                  // For deduction: positive diff is bad (employer deducted more than expected).
-                  const isUnfavorable = r.kind === 'income' ? diff < -tol : diff > tol;
-                  const isFavorable = r.kind === 'income' ? diff > tol : diff < -tol;
+                  if (r.diffPct !== null && Number.isFinite(r.diffPct)) {
+                    const pctSign = r.diffPct > 0 ? '+' : '';
+                    diffPctHtml = ` <span class="audit-diff-pct"><bdi class="ltr-inline">(${pctSign}${r.diffPct.toFixed(1)}%)</bdi></span>`;
+                  }
 
-                  if (Math.abs(diff) <= tol) {
+                  if (r.status === 'ok') {
                     statusHtml = `<span class="audit-status-ok">תקין</span>`;
                     diffClass = 'audit-diff-ok';
-                  } else if (isUnfavorable) {
-                    statusHtml = `<span class="tag-pill error">${Math.abs(diff) > warnTol ? 'פער לבדיקה' : 'סטייה קלה'}</span>`;
+                  } else if (r.status === 'unfavorable_major' || r.status === 'unfavorable_minor') {
+                    statusHtml = `<span class="tag-pill error">${r.status === 'unfavorable_major' ? 'פער לבדיקה' : 'סטייה קלה'}</span>`;
                     diffClass = 'audit-diff-neg';
-                  } else if (isFavorable) {
+                  } else if (r.status === 'favorable') {
                     statusHtml = `<span class="audit-status-pos">${r.kind === 'income' ? 'מעל הצפוי' : 'ניכוי נמוך'}</span>`;
                     diffClass = 'audit-diff-pos';
                   }
@@ -646,7 +648,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                       data-month-key="${monthKey}"
                     />
                   </td>
-                  <td class="${diffClass}" data-audit-diff="${r.key}"><strong><bdi class="ltr-inline">${diffText}</bdi></strong></td>
+                  <td class="${diffClass}" data-audit-diff="${r.key}"><strong><bdi class="ltr-inline">${diffText}</bdi></strong>${diffPctHtml}</td>
                   <td data-audit-status="${r.key}">${statusHtml}</td>
                 </tr>`;
               })
@@ -675,6 +677,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
       }</div>
       ${renderConstantsProvenance(net.constantsMeta)}
     </section>
+    <div id="audit-history-slot">${renderAuditHistoryHtml()}</div>
   `;
 }
 
@@ -713,6 +716,12 @@ export function patchPayslipAuditDom(panel, viewArgs) {
     if (liveStatus) {
       liveStatus.innerHTML = nextStatus.innerHTML;
     }
+  }
+
+  const liveHist = panel.querySelector('#audit-history-slot');
+  const nextHist = nextDoc.querySelector('#audit-history-slot');
+  if (liveHist && nextHist) {
+    liveHist.innerHTML = nextHist.innerHTML;
   }
 
   return true;

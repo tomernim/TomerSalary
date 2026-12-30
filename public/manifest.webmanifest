@@ -29,5 +29,46 @@
       "type": "image/png",
       "purpose": "maskable"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "משמרת חדשה",
+      "short_name": "משמרת חדשה",
+      "description": "הוספה מהירה של משמרת חדשה",
+      "url": "./?tab=dashboard&action=add-shift",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "בדיקת תלוש",
+      "short_name": "בדיקת תלוש",
+      "description": "השוואת תלוש שכר מול המעסיק",
+      "url": "./?tab=annual&annualSub=audit",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "סיכום שנתי (106)",
+      "short_name": "טופס 106",
+      "description": "סיכום שנתי ואומדן החזר מס",
+      "url": "./?tab=annual&annualSub=summary",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

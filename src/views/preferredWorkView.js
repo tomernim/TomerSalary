@@ -8,21 +8,8 @@ import {
   PREFERRED_WORK_INDUSTRIES,
 } from '../lib/preferredWorkGrant.js';
 import { ICONS } from '../lib/icons.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function formatYMDDisplay(ymd) {
-  if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(String(ymd))) return '—';
-  const [y, m, d] = String(ymd).split('-');
-  return `${d}.${m}.${y}`;
-}
+import { escapeHtml } from '../lib/escape.js';
+import { formatDateDotIL, formatNumberIL } from '../lib/money.js';
 
 function formatHebrewMonthKey(monthKey) {
   const [yr, mo] = String(monthKey || '').split('-').map(Number);
@@ -166,11 +153,11 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
             </div>
             <div class="pw-mini-stat">
               <span>סיום משוער</span>
-              <strong>${pw.projectedCompletionDate ? `<bdi class="ltr-inline">${formatYMDDisplay(pw.projectedCompletionDate)}</bdi>` : 'הזן משמרות'}</strong>
+              <strong>${pw.projectedCompletionDate ? `<bdi class="ltr-inline">${formatDateDotIL(pw.projectedCompletionDate)}</bdi>` : 'הזן משמרות'}</strong>
             </div>
             <div class="pw-mini-stat">
               <span>מועד גג 24 ח׳${pw.miluimDays > 0 ? ` (+${pw.miluimDays} מיל׳)` : ''}</span>
-              <strong>${pw.completionDeadline ? `<bdi class="ltr-inline">${formatYMDDisplay(pw.completionDeadline)}</bdi>` : 'הזן שחרור'}</strong>
+              <strong>${pw.completionDeadline ? `<bdi class="ltr-inline">${formatDateDotIL(pw.completionDeadline)}</bdi>` : 'הזן שחרור'}</strong>
             </div>
           </div>
         </div>
@@ -240,7 +227,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
 
           <div class="field-group">
             <label class="field-label" for="pw-miluim-days" title="${escapeHtml(miluimTooltip)}">ימי מילואים נוספים</label>
-            <input id="pw-miluim-days" class="m3-input tabular" type="number" min="0" max="1500" step="1" inputmode="numeric" enterkeyhint="done" title="${escapeHtml(miluimTooltip)}" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
+            <input id="pw-miluim-days" class="m3-input tabular" dir="ltr" type="number" min="0" max="1500" step="1" inputmode="numeric" enterkeyhint="done" title="${escapeHtml(miluimTooltip)}" value="${Number(s.preferredMiluimDays || 0)}" data-setting-input="preferredMiluimDays" />
           </div>
         </div>
 
@@ -265,11 +252,11 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="pw-prior-days">ימים מוכרים קודמים</label>
-                <input id="pw-prior-days" class="m3-input tabular" type="number" min="0" max="365" step="1" inputmode="numeric" enterkeyhint="next" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
+                <input id="pw-prior-days" class="m3-input tabular" dir="ltr" type="number" min="0" max="365" step="1" inputmode="numeric" enterkeyhint="next" value="${Number(s.preferredPriorDays || 0)}" data-setting-input="preferredPriorDays" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-prior-months">חודשים מלאים קודמים</label>
-                <input id="pw-prior-months" class="m3-input tabular" type="number" min="0" max="24" step="any" inputmode="decimal" enterkeyhint="next" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
+                <input id="pw-prior-months" class="m3-input tabular" dir="ltr" type="number" min="0" max="24" step="any" inputmode="decimal" enterkeyhint="next" value="${Number(s.preferredPriorMonths || 0)}" data-setting-input="preferredPriorMonths" />
               </div>
             </div>
 
@@ -280,7 +267,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
               </div>
               <div class="field-group">
                 <label class="field-label" for="pw-unemp-days">ימי אבטלה ב-11 ח׳ לפני התחלה</label>
-                <input id="pw-unemp-days" class="m3-input tabular" type="number" min="0" max="365" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
+                <input id="pw-unemp-days" class="m3-input tabular" dir="ltr" type="number" min="0" max="365" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(s.preferredUnemploymentDays || 0)}" data-setting-input="preferredUnemploymentDays" />
               </div>
             </div>
 
@@ -331,17 +318,17 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
         <div class="pw-timeline-grid tabular" style="margin-top:14px">
           <div class="pw-timeline-box">
             <span>תום שנה 1 (12 ח׳)</span>
-            <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.year1Deadline)}</bdi></strong>
+            <strong><bdi class="ltr-inline">${formatDateDotIL(pw.year1Deadline)}</bdi></strong>
             <small>${pw.startedWithinFirstYear === true ? 'פטור מאבטלה' : formatCountdown(pw.daysUntilYear1Deadline)}</small>
           </div>
           <div class="pw-timeline-box">
             <span>יעד השלמה (24 ח׳${pw.miluimDays > 0 ? `+${pw.miluimDays}` : ''})</span>
-            <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.completionDeadline)}</bdi></strong>
+            <strong><bdi class="ltr-inline">${formatDateDotIL(pw.completionDeadline)}</bdi></strong>
             <small>${formatCountdown(pw.daysUntilCompletionDeadline)}</small>
           </div>
           <div class="pw-timeline-box">
             <span>מועד הגשת תביעה (42 ח׳)</span>
-            <strong><bdi class="ltr-inline">${formatYMDDisplay(pw.claimDeadline)}</bdi></strong>
+            <strong><bdi class="ltr-inline">${formatDateDotIL(pw.claimDeadline)}</bdi></strong>
             <small>${formatCountdown(pw.daysUntilClaimDeadline)}</small>
           </div>
         </div>
@@ -350,8 +337,18 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
 
     <!-- Monthly Form 1520 Table -->
     ${
-      pw.monthlyBreakdown.length > 0
-        ? `
+      pw.monthlyBreakdown.length === 0
+        ? `<section class="surface-card no-print" style="margin-bottom:16px" aria-label="אין משמרות מועדפת">
+            <div class="insight-banner info" style="margin-bottom:0">
+              <span class="icon">${ICONS.info}</span>
+              <div style="flex:1">
+                <strong>עדיין לא נרשמו משמרות המוכרות למענק עבודה מועדפת</strong>
+                <span>הוסף משמרות מלאות כדי לעקוב אחר 150 הימים ו-6 החודשים הנדרשים ולבנות פירוט לטופס בל/1520.</span>
+              </div>
+              <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="open-add-shift">הוסף משמרת ראשונה</button>
+            </div>
+          </section>`
+        : `
       <section class="surface-card" style="margin-bottom:16px" aria-label="פירוט חודשי לטופס אישור מעסיק 1520">
         <div class="card-header">
           <h2>פירוט חודשי לאישור מעסיק (טופס בל/1520)</h2>
@@ -408,7 +405,6 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
           </table>
         </div>
       </section>`
-        : ''
     }
 
     <!-- Collapsible Full Legal Guide -->
@@ -429,7 +425,7 @@ export function renderPreferredWorkView(pw, openAccordions = new Set()) {
             <h3>150 ימים + 6 חודשים, מענק חלקי ומס הכנסה</h3>
             <ul>
               <li><strong>תנאי כפול מצטבר:</strong> חובה להשלים גם <strong>150 ימים</strong> (שבוע 5 ימים מלאים = 6 ימים) וגם <strong>6 חודשים מלאים</strong>. חופשה, מחלה ומילואים לא נספרים.</li>
-              <li><strong>סכומי 2026:</strong> מענק מלא <strong>${PREFERRED_WORK_2026.FULL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong>, חלקי בחקלאות (4 ח׳ / 100 ימים) <strong>${PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS.toLocaleString('he-IL')} ₪</strong>, קיזוז אבטלה (11 ח׳ לפני התחלה): <code>ימים / 138</code>.</li>
+              <li><strong>סכומי 2026:</strong> מענק מלא <strong>${formatNumberIL(PREFERRED_WORK_2026.FULL_GRANT_ILS, { maxFractionDigits: 0 })} ₪</strong>, חלקי בחקלאות (4 ח׳ / 100 ימים) <strong>${formatNumberIL(PREFERRED_WORK_2026.AGRICULTURE_PARTIAL_GRANT_ILS, { maxFractionDigits: 0 })} ₪</strong>, קיזוז אבטלה (11 ח׳ לפני התחלה): <code>ימים / 138</code>.</li>
               <li><strong>תביעה ומס הכנסה:</strong> טופס <code>בל/1502</code> + <code>1520</code> עד 42 ח׳ מהשחרור. המענק <strong>חייב במס הכנסה</strong> ללא ניכוי במקור — בצע תיאום מס או נצל נקודות זיכוי לחייל משוחרר.</li>
             </ul>
           </section>

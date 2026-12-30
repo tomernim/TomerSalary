@@ -49,7 +49,17 @@
 ## הפעלה מקומית ופריסה
 ```bash
 npm install
-npm test        # בדיקות יחידה (חוקי עבודה, אגורות שלמות, קבועים לפי שנת מס, Golden Fixtures, סכימה v3 ו-firestore.rules)
+npm run lint    # בדיקת תחביר ESM, סריקת XSS/innerHTML/console.log וסריקת סודות
+npm test        # בדיקות יחידה (חוקי עבודה, אגורות שלמות, קבועים לפי שנת מס, Golden Fixtures, סכימה v3, אבטחה, PWA והשוואת תלוש)
 npm run dev     # שרת פיתוח מקומי
-npm run build   # בנייה לפרודקשן
+npm run build   # בנייה לפרודקשן (כולל פליטת asset-manifest.json ל-PWA)
+npm run perf    # בדיקת תקציבי gzip של ה-bundle ב-dist/
 ```
+
+## עדכוני שלב 4 (אבטחה, נגישות, PWA, השוואת תלוש וביצועים)
+- **אבטחה ו-XSS:** משאב משותף `src/lib/escape.js`, ביקורת כל השמות `.innerHTML`, ובדיקות `CSP` ו-`AIza` אוטומטיות ב-CI. צעדי הקשחת Firebase Console (כולל App Check) מתועדים ב-[docs/SECURITY.md](docs/SECURITY.md).
+- **PWA ואופליין:** קיצורי דרך בעברית ב-`manifest.webmanifest` (משמרת חדשה, בדיקת תלוש, טופס 106) ו-Service Worker (`sachar-pwa-v5`) השומר מראש את כל קבצי ה-build מתוך `asset-manifest.json`.
+- **נגישות ומובייל:** ניקוי ניגודיות (`ocean` light `--md-tier-150`), `:focus-visible` גם בשדות קלט, `scroll-padding`, שדות `16px`, `dir="ltr"` בשדות מספריים, `<bdi>` מסביב לטקסט מעורב, וכפתור הוספה מהירה במובייל.
+- **שחזור ושמירה:** שמירה אוטומטית/שחזור של טיוטת משמרת, ביטול מחיקה (`Undo`) גם במחיקת דוגמאות וניקוי בדיקת תלוש, ו-error boundary גלובלי עם העתקת פרטי אבחון ללא מידע פיננסי (`src/lib/diagnostics.js`).
+- **השוואת תלוש וטופס 106:** מנוע טהור ב-`src/lib/payslipDiff.js` עם הפרשי `₪` ו-`%`, סובלנות עיגול, רמזים בעברית פשוטה, פירוט רכיבי 106 וייצוא CSV, והיסטוריית השוואות שמורות.
+- **תקציבי ביצועים ו-CI:** סקריפטי `npm run lint` ו-`npm run perf` מחוברים ל-`.github/workflows/deploy.yml` עם `timeout-minutes` והרשאות least-privilege. פרטים ב-[docs/PERF.md](docs/PERF.md).

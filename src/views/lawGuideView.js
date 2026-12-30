@@ -18,7 +18,8 @@ import {
 import { getStatutoryHolidaysForYear } from '../lib/israeliHolidays.js';
 import { getCityById, getEffectiveShabbatTimesForDate } from '../lib/israeliZmanim.js';
 import { compareMonthWithConstants } from '../lib/israeliNetSalary.js';
-import { formatAgorot, toAgorot } from '../lib/money.js';
+import { formatAgorot, formatNumberIL, toAgorot } from '../lib/money.js';
+import { escapeHtml, safeHttpsUrl } from '../lib/escape.js';
 import {
   ANNUAL_CONSTANTS_CHECKLIST,
   SUPPORTED_TAX_YEARS,
@@ -27,25 +28,6 @@ import {
   getConstantsForYear,
 } from '../lib/taxConstants.js';
 import { ICONS } from '../lib/icons.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function safeHttpsUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return '';
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === 'https:' ? parsed.href : '';
-  } catch {
-    return '';
-  }
-}
 
 function formatMonthKeyLabel(monthKey) {
   const m = String(monthKey || '').match(/^(\d{4})-(0[1-9]|1[0-2])$/);
@@ -87,13 +69,13 @@ function renderConstantsSubTab({
           ${c.note ? `<div class="payslip-deduction-meta">${escapeHtml(c.note)}</div>` : ''}
         </td>
         <td class="tabular">
-          <div>20% עד <strong>${b20.upTo.toLocaleString('he-IL')} ₪</strong></div>
-          <div>31% עד <strong>${b31.upTo.toLocaleString('he-IL')} ₪</strong></div>
+          <div>20% עד <strong>${formatNumberIL(b20.upTo, { maxFractionDigits: 0 })} ₪</strong></div>
+          <div>31% עד <strong>${formatNumberIL(b31.upTo, { maxFractionDigits: 0 })} ₪</strong></div>
           <div class="payslip-deduction-meta">נק׳ זיכוי: ${formatAgorot(c.creditPointMonthlyAgorot)}</div>
         </td>
         <td class="tabular">
-          <div>מופחת עד <strong>${c.niReducedCeiling.toLocaleString('he-IL')} ₪</strong></div>
-          <div>תקרה <strong>${c.niCeiling.toLocaleString('he-IL')} ₪</strong></div>
+          <div>מופחת עד <strong>${formatNumberIL(c.niReducedCeiling, { maxFractionDigits: 0 })} ₪</strong></div>
+          <div>תקרה <strong>${formatNumberIL(c.niCeiling, { maxFractionDigits: 0 })} ₪</strong></div>
           <div class="payslip-deduction-meta">ב״ל ${(c.niRates.reduced * 100).toFixed(2)}%/${(c.niRates.full * 100).toFixed(0)}% · בריאות ${(c.healthRates.reduced * 100).toFixed(2)}%/${(c.healthRates.full * 100).toFixed(2)}%</div>
         </td>
         <td class="tabular">
@@ -288,7 +270,19 @@ function renderConstantsSubTab({
         isCustomGross
           ? `<div class="field-group" style="max-width:260px;margin-bottom:14px">
                <label class="field-label" for="delta-manual-gross">שכר ברוטו חודשי להשוואה (₪)</label>
-               <input id="delta-manual-gross" type="number" step="any" min="0" inputmode="decimal" class="m3-input tabular" dir="ltr" value="${escapeHtml(deltaManualGross)}" data-delta-control="manualGross" />
+               <input id="delta-manual-gross" type="number" step="any" min="0" inputmode="decimal" enterkeyhint="done" class="m3-input tabular" dir="ltr" value="${escapeHtml(deltaManualGross)}" data-delta-control="manualGross" />
+             </div>`
+          : ''
+      }
+      ${
+        savedMonthKeys.length === 0
+          ? `<div class="insight-banner info no-print" style="margin-bottom:12px">
+               <span class="icon">${ICONS.info}</span>
+               <div style="flex:1">
+                 <strong>מצב סכום ידני פעיל</strong>
+                 <span>לא נמצאו משמרות שמורות עדיין. הוסף משמרות כדי להשוות חודש אמיתי מהיומן.</span>
+               </div>
+               <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="open-add-shift">הוסף משמרת</button>
              </div>`
           : ''
       }
@@ -389,8 +383,8 @@ export function renderLawGuideView({
           <td>
             ${escapeHtml(role.name)}${isActive ? ' (הדרגה שלך)' : ''}
           </td>
-          <td class="tabular"><strong>${w2026.hourly.toFixed(2)} ₪</strong> <span style="opacity:0.7">(${w2026.monthly.toLocaleString('he-IL')} ₪)</span></td>
-          <td class="tabular"><strong>${w2027Jan.hourly.toFixed(2)} ₪</strong> <span style="opacity:0.7">(${w2027Jan.monthly.toLocaleString('he-IL')} ₪)</span></td>
+          <td class="tabular"><strong>${w2026.hourly.toFixed(2)} ₪</strong> <span style="opacity:0.7">(${formatNumberIL(w2026.monthly, { maxFractionDigits: 0 })} ₪)</span></td>
+          <td class="tabular"><strong>${w2027Jan.hourly.toFixed(2)} ₪</strong> <span style="opacity:0.7">(${formatNumberIL(w2027Jan.monthly, { maxFractionDigits: 0 })} ₪)</span></td>
           <td class="tabular">${escapeHtml(role.supplementLabel2027)} <span style="opacity:0.7">(${w2027Apr.hourly.toFixed(2)} ₪+)</span></td>
         </tr>
       `;
@@ -519,7 +513,7 @@ export function renderLawGuideView({
       .map((b) =>
         b.upTo === Infinity
           ? `${Math.round(b.rate * 100)}% מעל`
-          : `${Math.round(b.rate * 100)}% עד ${b.upTo.toLocaleString('he-IL')} ₪`,
+          : `${Math.round(b.rate * 100)}% עד ${formatNumberIL(b.upTo, { maxFractionDigits: 0 })} ₪`,
       )
       .join(', ');
     const reducedTotalPct = ((activeConstants.niRates.reduced + activeConstants.healthRates.reduced) * 100).toFixed(2);
@@ -552,8 +546,8 @@ export function renderLawGuideView({
           <h3>מדרגות מס הכנסה וביטוח לאומי (שנת מס ${activeConstants.year}${activeConstants.provisional ? ' · משוער' : ''})</h3>
           <ul>
             <li><strong>מס הכנסה:</strong> ${escapeHtml(bSummary)}.</li>
-            <li><strong>נקודת זיכוי:</strong> <strong>${activeConstants.creditPointMonthly.toLocaleString('he-IL')} ₪/חודש</strong> (2.25 לגבר, 2.75 לאישה, +2 חייל משוחרר).</li>
-            <li><strong>ביטוח לאומי ובריאות:</strong> ${reducedTotalPct}% עד <strong>${activeConstants.niReducedCeiling.toLocaleString('he-IL')} ₪</strong>, ו-${fullTotalPct}% מעל עד תקרת <strong>${activeConstants.niCeiling.toLocaleString('he-IL')} ₪</strong>.</li>
+            <li><strong>נקודת זיכוי:</strong> <strong>${formatNumberIL(activeConstants.creditPointMonthly)} ₪/חודש</strong> (2.25 לגבר, 2.75 לאישה, +2 חייל משוחרר).</li>
+            <li><strong>ביטוח לאומי ובריאות:</strong> ${reducedTotalPct}% עד <strong>${formatNumberIL(activeConstants.niReducedCeiling, { maxFractionDigits: 0 })} ₪</strong>, ו-${fullTotalPct}% מעל עד תקרת <strong>${formatNumberIL(activeConstants.niCeiling, { maxFractionDigits: 0 })} ₪</strong>.</li>
           </ul>
         </article>
 
@@ -569,9 +563,9 @@ export function renderLawGuideView({
         <article class="law-card">
           <h3>שכר מינימום, הבראה, פנסיה והפסקות</h3>
           <ul>
-            <li><strong>מינימום כללי (${escapeHtml(activeConstants.minWage.effectiveFrom)}):</strong> <strong>${activeConstants.minWage.monthly.toLocaleString('he-IL')} ₪</strong> לחודש, <strong>${activeConstants.minWage.hourly.toFixed(2)} ₪</strong> לשעה.</li>
+            <li><strong>מינימום כללי (${escapeHtml(activeConstants.minWage.effectiveFrom)}):</strong> <strong>${formatNumberIL(activeConstants.minWage.monthly)} ₪</strong> לחודש, <strong>${activeConstants.minWage.hourly.toFixed(2)} ₪</strong> לשעה.</li>
             <li><strong>הבראה ונסיעות (פרטי):</strong> הבראה <strong>${activeConstants.havraaPrivateDaily.toFixed(2)} ₪/יום</strong>, נסיעות עד <strong>${activeConstants.travelDailyCap.toFixed(2)} ₪/יום</strong>.</li>
-            <li><strong>פנסיה כללית וקה"ש:</strong> 6% עובד (זיכוי 35% סעיף 45א עד ${activeConstants.pensionCredit.cap.toLocaleString('he-IL')} ₪), 6.5% מעסיק, 6% פיצויים, תקרת קה"ש פטורה <strong>${activeConstants.khExemptCap.toLocaleString('he-IL')} ₪</strong>.</li>
+            <li><strong>פנסיה כללית וקה"ש:</strong> 6% עובד (זיכוי 35% סעיף 45א עד ${formatNumberIL(activeConstants.pensionCredit.cap, { maxFractionDigits: 0 })} ₪), 6.5% מעסיק, 6% פיצויים, תקרת קה"ש פטורה <strong>${formatNumberIL(activeConstants.khExemptCap, { maxFractionDigits: 0 })} ₪</strong>.</li>
             <li><strong>הפסקות:</strong> עבודת כפיים מעל 6 ש׳ (45 דק׳); שאינה כפיים — מעל 9 ש׳ (5 ימים) או 8 ש׳ (6 ימים).</li>
           </ul>
         </article>

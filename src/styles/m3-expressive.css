@@ -221,7 +221,7 @@
   --md-hero-accent: #c4d7ff;
   --md-tier-100: #1858a8;
   --md-tier-125: #0d7a6f;
-  --md-tier-150: #b26b00;
+  --md-tier-150: #9a5a00;
   --md-tier-rest: #b14a38;
   --md-tier-rest-ot: #8c2653;
 }
@@ -340,6 +340,8 @@
 html {
   font-size: 16px;
   scroll-behavior: smooth;
+  scroll-padding-top: 24px;
+  scroll-padding-bottom: 100px;
 }
 
 body {
@@ -395,7 +397,7 @@ button:disabled {
 .skip-link {
   position: fixed;
   top: -100px;
-  right: 14px;
+  inset-inline-start: 14px;
   z-index: 200;
   background: var(--md-primary);
   color: var(--md-on-primary);
@@ -477,7 +479,7 @@ button:disabled {
 .nav-rail {
   position: fixed;
   top: 0;
-  right: 0;
+  inset-inline-start: 0;
   bottom: 0;
   width: var(--rail-width);
   background: var(--md-surface-low);
@@ -487,7 +489,7 @@ button:disabled {
   padding: 18px 10px 24px;
   gap: 12px;
   z-index: 40;
-  border-left: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+  border-inline-end: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
 }
 
 .brand-badge {
@@ -596,7 +598,7 @@ button:disabled {
 /* Main Workspace */
 .main-content {
   flex: 1;
-  margin-right: var(--rail-width);
+  margin-inline-start: var(--rail-width);
   min-width: 0;
   padding: 20px 28px 110px;
   max-width: 1240px;
@@ -1062,8 +1064,8 @@ button:disabled {
 }
 
 .summary-clock .icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
 }
 
 .month-nav {
@@ -1087,8 +1089,8 @@ button:disabled {
 }
 
 .month-nav .icon-btn {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   color: var(--md-on-surface);
 }
 
@@ -1754,9 +1756,8 @@ button:disabled {
   background: var(--md-surface-low);
   border: 1.5px solid var(--md-outline-variant);
   color: var(--md-on-surface);
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 600;
-  outline: none;
   transition: border-color var(--md-duration-fast),
     background-color var(--md-duration-fast),
     border-radius var(--md-duration-fast) var(--md-motion-spatial);
@@ -1772,11 +1773,16 @@ button:disabled {
   border-radius: 16px;
 }
 
+.m3-input:focus-visible, .m3-select:focus-visible, .m3-textarea:focus-visible {
+  outline: 2.5px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
 .m3-textarea {
   min-height: 110px;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.82rem;
+  font-size: 1rem;
   direction: ltr;
   text-align: left;
 }
@@ -1936,12 +1942,16 @@ button:disabled {
 
 .law-card ul {
   margin: 0;
-  padding-right: 18px;
+  padding-inline-start: 18px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   font-size: 0.9rem;
   color: var(--md-on-surface-variant);
+}
+
+bdi {
+  unicode-bidi: isolate;
 }
 
 .ltr-inline {
@@ -2012,6 +2022,10 @@ button:disabled {
 
 .modal-sheet-wide {
   max-width: 660px;
+}
+
+.modal-sheet {
+  scroll-padding-bottom: 84px;
 }
 
 .modal-sheet .field-group {
@@ -2864,8 +2878,8 @@ button:disabled {
 }
 
 .template-chip-del {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   background: var(--md-error-container);
   color: var(--md-on-error-container);
@@ -2997,8 +3011,8 @@ button:disabled {
 }
 
 .cal-add-btn {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -3337,7 +3351,89 @@ button:disabled {
   min-height: 36px;
   max-width: 132px;
   padding: 6px 10px;
-  font-size: 0.88rem;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-table td,
+.payslip-compact,
+.bucket-row,
+.print-only-payslip table {
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-diff-pct {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--md-on-surface-variant);
+}
+
+.audit-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.audit-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--md-surface-low);
+}
+
+.audit-history-row.is-current {
+  border: 1.5px solid var(--md-primary);
+}
+
+.cal-chip-cue {
+  display: inline-block;
+  margin-inline-end: 3px;
+  font-size: 0.72em;
+  opacity: 0.9;
+}
+
+.quick-add-fab {
+  display: none;
+}
+
+.error-boundary-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(10, 16, 15, 0.62);
+  backdrop-filter: blur(4px);
+}
+
+.error-boundary-card {
+  width: min(520px, 100%);
+  padding: 22px 24px;
+  border-radius: var(--md-shape-lg);
+  background: var(--md-surface-lowest);
+  color: var(--md-on-surface);
+  box-shadow: var(--md-elev-3);
+  border: 1.5px solid var(--md-error-container);
+}
+
+.error-boundary-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--md-error);
+  margin-bottom: 10px;
+}
+
+.error-boundary-head h2 {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--md-on-surface);
 }
 
 .audit-row-bold td {
@@ -3461,15 +3557,14 @@ button:disabled {
   }
 
   .main-content {
-    margin-right: 0;
+    margin-inline-start: 0;
     padding: 14px 12px calc(104px + env(safe-area-inset-bottom, 0px));
   }
 
   .mobile-nav {
     position: fixed;
     bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-    left: 10px;
-    right: 10px;
+    inset-inline: 10px;
     height: 66px;
     border-radius: 26px;
     background: var(--md-surface-lowest);
@@ -3486,13 +3581,31 @@ button:disabled {
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 2px;
     color: var(--md-on-surface-variant);
     font-size: 0.67rem;
     font-weight: 700;
     flex: 1;
     min-width: 0;
+    min-height: 48px;
     padding: 4px 2px;
+  }
+
+  .quick-add-fab {
+    position: fixed;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    inset-inline-end: 16px;
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    background: var(--md-primary);
+    color: var(--md-on-primary);
+    box-shadow: var(--md-elev-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 45;
   }
 
   .mobile-nav-pill {
@@ -3516,8 +3629,7 @@ button:disabled {
 
   /* Move snackbar to top on mobile so it never overlaps bottom nav */
   .snackbar {
-    right: 12px;
-    left: 12px;
+    inset-inline: 12px;
     top: 12px;
     bottom: auto;
   }

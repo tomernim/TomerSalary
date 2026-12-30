@@ -55,10 +55,14 @@ import {
   getEffectiveShabbatTimesForDate,
   getUpcomingShabbatPreview,
 } from './lib/israeliZmanim.js';
-import { ISRAEL_TAX_2026 } from './lib/israeliNetSalary.js';
+import { ISRAEL_TAX_2026, calculateAnnualTaxSummary } from './lib/israeliNetSalary.js';
 import { getConstantsForMonth } from './lib/taxConstants.js';
 import { calculatePreferredWorkProgress } from './lib/preferredWorkGrant.js';
 import { ICONS } from './lib/icons.js';
+import { escapeHtml, safeHttpsUrl } from './lib/escape.js';
+import { formatNumberIL, formatTimeHMJerusalem } from './lib/money.js';
+import { buildDiagnosticsReport, recordDiagnosticEvent } from './lib/diagnostics.js';
+import { buildForm106Rows } from './lib/payslipDiff.js';
 import { renderCalendarGridView } from './views/calendarGridView.js';
 import { getBuiltInShiftTemplates, renderBulkShiftModal } from './views/bulkShiftModal.js';
 import {
@@ -88,8 +92,11 @@ import {
 
 const CLOCK_STORAGE_KEY = 'sachar_live_clock_start_v1';
 const AUDIT_STORAGE_KEY = 'sachar_payslip_audit_v1';
+const SHIFT_DRAFT_STORAGE_KEY = 'sachar_shift_draft_v1';
 const THEME_CACHE_KEY = 'sachar_theme_cache_v1';
 const PRE_MIGRATION_BACKUP_PREFIX = `sachar_pre_migration_backup_v${SCHEMA_VERSION}_`;
+const SHIFT_DRAFT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const APP_VERSION_TAG = 'stage-4';
 const CLOUD_MIGRATION_BATCH_LIMIT = 100;
 const CONFLICT_TOAST_THROTTLE_MS = 8000;
 const SHIFT_LIST_PAGE_SIZE = 15;
@@ -169,6 +176,55 @@ function savePayslipAuditStore(obj) {
   }
 }
 
+function loadShiftDraft() {
+  try {
+    const raw = localStorage.getItem(SHIFT_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !parsed.shift) return null;
+    const savedAt = Number(parsed.savedAt || 0);
+    if (!Number.isFinite(savedAt) || Date.now() - savedAt > SHIFT_DRAFT_MAX_AGE_MS) {
+      localStorage.removeItem(SHIFT_DRAFT_STORAGE_KEY);
+      return null;
+    }
+    return parsed.shift;
+  } catch {
+    return null;
+  }
+}
+
+function saveShiftDraft(shiftObj) {
+  if (!shiftObj || shiftObj.id) return;
+  try {
+    const draft = {
+      date: shiftObj.date || '',
+      entryType: shiftObj.entryType || 'work',
+      startTime: shiftObj.startTime || '',
+      endTime: shiftObj.endTime || '',
+      breakMinutes: shiftObj.breakMinutes ?? 0,
+      breakPaid: Boolean(shiftObj.breakPaid),
+      paidHours: shiftObj.paidHours ?? null,
+      dayType: shiftObj.dayType || 'regular',
+      useCustomRate: Boolean(shiftObj.useCustomRate),
+      customHourlyRate: shiftObj.customHourlyRate ?? '',
+      usedCompanyShuttle: shiftObj.usedCompanyShuttle ?? null,
+      preferredWorkEligible: shiftObj.preferredWorkEligible !== false,
+      note: String(shiftObj.note || '').slice(0, 1000),
+    };
+    localStorage.setItem(SHIFT_DRAFT_STORAGE_KEY, JSON.stringify({ savedAt: Date.now(), shift: draft }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearShiftDraft() {
+  try {
+    localStorage.removeItem(SHIFT_DRAFT_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 const initToday = getTodayParts();
 
 // Application State
@@ -231,12 +287,16 @@ const state = {
   liveClockStart: loadLiveClockStart(),
   toast: null, // { message, actionLabel?, actionType? }
   undoDelete: null, // { shift, timerId }
+  lastDeletedSampleShifts: null,
+  lastClearedAudit: null,
   isSavingShift: false,
   openAccordions: new Set(),
   lastFocusedEl: null,
   isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
   lazyError: {},
   lastRenderedTab: null,
+  pendingShortcutAction: null,
+  fatalError: null,
 };
 
 let unsubAuth = null;
@@ -370,6 +430,7 @@ function ensureLazyTab(tab, forceRetry = false) {
     })
     .catch((err) => {
       console.error(`Failed to load lazy tab "${tab}":`, err);
+      recordDiagnosticEvent('error', 'lazy_tab_load', { message: err?.message || 'load_failed', tab });
       state.lazyError[tab] = spec.errorMsg;
     })
     .finally(() => {
@@ -460,6 +521,11 @@ function readStateFromUrl() {
     state.holidayGuideYear = holidayYear;
   }
 
+  const shortcutAction = params.get('action');
+  if (shortcutAction === 'add-shift') {
+    state.pendingShortcutAction = 'add-shift';
+  }
+
   ensureLazyTab(state.tab);
 }
 
@@ -510,25 +576,6 @@ function syncStateToUrl() {
 // Lightweight memoization caches so UI toggles never recompute shifts unnecessarily
 let payrollMemo = null;
 let preferredMemo = null;
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function safeHttpsUrl(url) {
-  if (typeof url !== 'string' || !url.trim()) return '';
-  try {
-    const parsed = new URL(url.trim());
-    return parsed.protocol === 'https:' ? parsed.href : '';
-  } catch {
-    return '';
-  }
-}
 
 function csvSafeCell(val) {
   const raw = String(val ?? '');
@@ -609,6 +656,7 @@ function renderToastOnly() {
   el.id = 'sachar-toast';
   el.className = 'snackbar';
   el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
   el.innerHTML = html;
   document.body.appendChild(el);
 }
@@ -1037,6 +1085,10 @@ function validateShiftDraft(shiftObj) {
     if (shiftObj.startTime === shiftObj.endTime) {
       return 'שעת ההתחלה ושעת הסיום זהות — יש להזין טווח משמרת תקין.';
     }
+    const brk = Number(shiftObj.breakMinutes ?? 0);
+    if (!Number.isFinite(brk) || brk < 0 || brk > 240) {
+      return 'משך ההפסקה חייב להיות בין 0 ל-240 דקות.';
+    }
   } else if (entryType !== 'miluim') {
     const ph = Number(shiftObj.paidHours);
     if (!Number.isFinite(ph) || ph <= 0 || ph > 24) {
@@ -1137,6 +1189,9 @@ async function saveShift(shiftObj) {
 
     if (fromLiveClock) {
       clearLiveClockState();
+    }
+    if (!shiftWithMeta.id) {
+      clearShiftDraft();
     }
     closeModal();
   } catch (err) {
@@ -1442,11 +1497,17 @@ async function loadSampleDataForCurrentMonth() {
 async function executeRemoveSampleShifts() {
   const sampleShifts = state.shifts.filter((s) => String(s.id || '').startsWith('sample-'));
   if (sampleShifts.length === 0) return;
+  const savedCopy = sampleShifts.map((s) => ({ ...s }));
 
   if (state.user) {
     try {
       await raceWithOfflineGrace(batchDeleteCloudShifts(state.user.uid, sampleShifts), 4000);
-      showToast(`הועברו ${sampleShifts.length} משמרות דוגמה לסל המחזור`);
+      state.lastDeletedSampleShifts = savedCopy;
+      showToast(`הועברו ${sampleShifts.length} משמרות דוגמה לסל המחזור`, {
+        duration: 6000,
+        actionLabel: 'בטל',
+        actionType: 'undo-delete-samples',
+      });
     } catch (err) {
       showToast(translateFirebaseError(err));
     }
@@ -1456,10 +1517,42 @@ async function executeRemoveSampleShifts() {
     const tombstoned = sampleShifts.map((s) =>
       stampRecord(s, { deviceId: getDeviceId(), now: isoNow, incrementRev: true, deletedAt: isoNow }),
     );
+    state.lastDeletedSampleShifts = savedCopy;
     state.shifts = state.shifts.filter((s) => !idSet.has(s.id));
     state.trashShifts = [...tombstoned, ...state.trashShifts.filter((s) => !idSet.has(s.id))];
     persistLocalShifts();
-    showToast(`הועברו ${sampleShifts.length} משמרות דוגמה לסל המחזור`);
+    showToast(`הועברו ${sampleShifts.length} משמרות דוגמה לסל המחזור`, {
+      duration: 6000,
+      actionLabel: 'בטל',
+      actionType: 'undo-delete-samples',
+    });
+  }
+  render();
+}
+
+async function undoDeleteSampleShifts() {
+  const list = state.lastDeletedSampleShifts;
+  if (!Array.isArray(list) || list.length === 0) return;
+  state.lastDeletedSampleShifts = null;
+  const isoNow = new Date().toISOString();
+  const restored = list.map((s) =>
+    stampRecord(s, { deviceId: getDeviceId(), now: isoNow, incrementRev: true, deletedAt: null }),
+  );
+  const restoredIds = new Set(restored.map((s) => s.id));
+  if (state.user) {
+    try {
+      await raceWithOfflineGrace(batchUpsertCloudShifts(state.user.uid, restored, { incrementRev: false, now: isoNow }), 4000);
+      state.trashShifts = state.trashShifts.filter((s) => !restoredIds.has(s.id));
+      state.shifts = [...state.shifts.filter((s) => !restoredIds.has(s.id)), ...restored];
+      showToast(`שוחזרו ${restored.length} משמרות דוגמה`);
+    } catch (err) {
+      showToast(translateFirebaseError(err));
+    }
+  } else {
+    state.trashShifts = state.trashShifts.filter((s) => !restoredIds.has(s.id));
+    state.shifts = [...state.shifts.filter((s) => !restoredIds.has(s.id)), ...restored];
+    persistLocalShifts();
+    showToast(`שוחזרו ${restored.length} משמרות דוגמה`);
   }
   render();
 }
@@ -2179,8 +2272,7 @@ function stopLiveClockAndOpenModal() {
 }
 
 function formatClockStartHM(startTs) {
-  const d = new Date(startTs);
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return formatTimeHMJerusalem(startTs);
 }
 
 function formatElapsedHMS(startTs) {
@@ -2338,6 +2430,54 @@ function exportForm1520CSV() {
   showToast('דוח בל/1520 יוצא לקובץ אקסל');
 }
 
+function exportForm106CSV() {
+  const year = state.annualYear;
+  const s = normalizeSettings(state.settings);
+  const payrollAll = calculatePayroll(getActiveRecords(state.shifts), s, { referenceYmd: `${year}-06-01` });
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    const prefix = `${year}-${String(m).padStart(2, '0')}-`;
+    const monthRefYmd = `${year}-${String(m).padStart(2, '0')}-01`;
+    const monthShifts = payrollAll.shifts.filter((sh) => String(sh.date || '').startsWith(prefix));
+    const weekKeys = new Set(monthShifts.map((sh) => sh.weekKey));
+    const weeks = payrollAll.weeks.filter((w) => weekKeys.has(w.weekKey));
+    const summary = summarizePayrollSubset({
+      calculatedShifts: monthShifts,
+      weeks,
+      weeklyInsights: payrollAll.weeklyInsights,
+      settings: payrollAll.settings,
+      baseHourlyRate: payrollAll.baseHourlyRate,
+      referenceYmd: monthRefYmd,
+    });
+    months.push({ month: m, monthKey: `${year}-${String(m).padStart(2, '0')}`, totals: summary.totals, netEstimate: summary.netEstimate });
+  }
+  const annual = calculateAnnualTaxSummary(months, s, year);
+  const form106Rows = buildForm106Rows(annual, months);
+
+  const rows = [
+    [`טופס 106 — סיכום שנתי לשנת ${year}`],
+    ['חודשים פעילים', annual.activeMonths],
+    [],
+    ['רכיב', 'קבוצה', 'סכום שנתי (₪)'],
+    ...form106Rows.map((r) => [r.label, r.group, r.amount.toFixed(2)]),
+    [],
+    ['חודש', 'ברוטו (₪)', 'מס הכנסה (₪)', 'ביטוח לאומי (₪)', 'בריאות (₪)', 'פנסיה עובד (₪)', 'קה״ש עובד (₪)', 'נטו (₪)', 'הפרשות מעסיק (₪)'],
+    ...months.map((m) => [
+      `${HEBREW_MONTHS[m.month - 1]} ${year}`,
+      m.totals.grandTotalPay.toFixed(2),
+      m.netEstimate.incomeTax.toFixed(2),
+      m.netEstimate.nationalInsurance.toFixed(2),
+      m.netEstimate.healthTax.toFixed(2),
+      m.netEstimate.pensionEmployee.toFixed(2),
+      m.netEstimate.khEmployee.toFixed(2),
+      m.netEstimate.netSalary.toFixed(2),
+      m.netEstimate.totalEmployerBenefits.toFixed(2),
+    ]),
+  ];
+  downloadCsvFile(rows, `form-106-${year}.csv`);
+  showToast(`דוח טופס 106 לשנת ${year} יוצא לאקסל`);
+}
+
 /* ==========================================================================
    Modal Helpers & Focus Restoration
    ========================================================================== */
@@ -2387,9 +2527,24 @@ function openShiftModal(existing = null, options = {}) {
   const existingCustomRate =
     existing && Number(existing.customHourlyRate) > 0 ? Number(existing.customHourlyRate) : '';
 
+  const draft = !existing && !options.fromLiveClock ? loadShiftDraft() : null;
+  const restoredDraft = Boolean(draft);
+  const initialDraftShift = draft
+    ? {
+        ...draft,
+        id: null,
+        date: options.defaultDate && isValidYMDString(options.defaultDate)
+          ? options.defaultDate
+          : isValidYMDString(draft.date)
+            ? draft.date
+            : defaultDate,
+      }
+    : null;
+
   state.modal = {
     type: 'shift',
     fromLiveClock: Boolean(options.fromLiveClock),
+    restoredDraft,
     error: '',
     templateName: '',
     shift: existing
@@ -2407,7 +2562,7 @@ function openShiftModal(existing = null, options = {}) {
                 : null,
           preferredWorkEligible: existing.preferredWorkEligible !== false,
         }
-      : {
+      : initialDraftShift || {
           id: null,
           date: defaultDate,
           entryType: 'work',
@@ -2488,7 +2643,7 @@ function renderNavigationRail() {
         <span class="brand-letter">₪+</span>
       </div>
 
-      <nav class="rail-items">
+      <nav class="rail-items" aria-label="תפריט ניווט">
         ${navItems
           .map(
             (item) => `
@@ -2547,7 +2702,7 @@ function renderTopBar() {
           ${safePhoto ? `<img src="${escapeHtml(safePhoto)}" alt="" referrerpolicy="no-referrer" />` : escapeHtml(initial)}
         </span>
         <span class="auth-chip-text">
-          <span class="auth-chip-name">${escapeHtml(displayName)}</span>
+          <span class="auth-chip-name"><bdi>${escapeHtml(displayName)}</bdi></span>
           <span class="auth-chip-status"><span id="auth-chip-status-dot" class="status-dot ${dotClass}"></span><span id="auth-chip-status-text">${syncText}</span></span>
         </span>
       </button>
@@ -2982,6 +3137,7 @@ function renderDashboardView() {
               id="shift-search-input"
               type="search"
               enterkeyhint="search"
+              autocomplete="off"
               class="m3-input search-input"
               placeholder="חפש הערה, חג או תאריך..."
               aria-label="חיפוש משמרות"
@@ -3100,7 +3256,7 @@ function renderPrintOnlyPayslip(payroll) {
             .map((sh) => {
               const et = sh.entryType || 'work';
               const span = et === 'work' ? `${sh.startTime}–${sh.endTime}` : ENTRY_TYPE_MAP[et]?.shortLabel || et;
-              return `<tr><td>${escapeHtml(sh.date)}</td><td>${HEBREW_DAYS_SHORT[sh.dateInfo.dayOfWeek]}</td><td>${escapeHtml(span)}</td><td>${formatMinutesToHM(sh.netMinutes)}</td><td>${escapeHtml(sh.note || '')}</td><td>${formatCurrencyILS(sh.totalPay)}</td></tr>`;
+              return `<tr><td><bdi class="ltr-inline">${escapeHtml(sh.date)}</bdi></td><td>${HEBREW_DAYS_SHORT[sh.dateInfo.dayOfWeek]}</td><td><bdi class="ltr-inline">${escapeHtml(span)}</bdi></td><td>${formatMinutesToHM(sh.netMinutes)}</td><td><bdi>${escapeHtml(sh.note || '')}</bdi></td><td>${formatCurrencyILS(sh.totalPay)}</td></tr>`;
             })
             .join('')}
         </tbody>
@@ -3268,10 +3424,10 @@ function renderUnifiedAnalyticsCard(payroll) {
                 <strong>${formatCurrencyILS(w.totalPay)}</strong>
               </span>
             </div>
-            <div class="week-bar-track">
+            <div class="week-bar-track" role="img" aria-label="שבוע ${formatShortHebDate(w.weekKey)} עד ${formatShortHebDate(w.weekEndYMD)}: ${formatMinutesToHM(w.regularMinutes)} שעות רגילות, ${formatMinutesToHM(w.totalOtMinutes)} שעות נוספות, תקן ${ww.weeklyCapHours} שעות">
               <div class="week-bar-reg" style="width:${regPct.toFixed(1)}%"></div>
               ${otPct > 0 ? `<div class="week-bar-ot" style="width:${otPct.toFixed(1)}%"></div>` : ''}
-              <div class="week-cap-line" style="right:${capLeftPct.toFixed(1)}%" title="תקן ${ww.weeklyCapHours} שעות שבועיות"></div>
+              <div class="week-cap-line" style="inset-inline-start:${capLeftPct.toFixed(1)}%" title="תקן ${ww.weeklyCapHours} שעות שבועיות"></div>
             </div>
           </div>`;
         })
@@ -3396,7 +3552,7 @@ function renderShiftCard(shift) {
       <div class="shift-main">
         <div class="shift-top-line">
           ${titleLine}
-          ${shift.note ? `<span class="shift-note">${escapeHtml(shift.note)}</span>` : ''}
+          ${shift.note ? `<span class="shift-note"><bdi>${escapeHtml(shift.note)}</bdi></span>` : ''}
         </div>
 
         ${
@@ -3502,7 +3658,7 @@ function renderTrashAccordion() {
                         return `
                           <div class="trash-item" data-trash-shift-id="${escapeHtml(sh.id)}">
                             <div class="trash-item-info">
-                              <div class="trash-item-title">${escapeHtml(label)}</div>
+                              <div class="trash-item-title"><bdi>${escapeHtml(label)}</bdi></div>
                               ${metaParts.length > 0 ? `<div class="trash-item-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
                             </div>
                             <div class="trash-item-actions">
@@ -3521,7 +3677,7 @@ function renderTrashAccordion() {
                         return `
                           <div class="trash-item" data-trash-template-id="${escapeHtml(tpl.id)}">
                             <div class="trash-item-info">
-                              <div class="trash-item-title">תבנית: ${escapeHtml(tpl.name)} (${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)})</div>
+                              <div class="trash-item-title">תבנית: <bdi>${escapeHtml(tpl.name)}</bdi> (<bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi>)</div>
                               ${metaParts.length > 0 ? `<div class="trash-item-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
                             </div>
                             <div class="trash-item-actions">
@@ -3624,7 +3780,7 @@ function renderSettingsView() {
 
             <div class="field-group">
               <label class="field-label" for="input-min-weekly-shifts" title="0 ללא יעד שבועי">יעד משמרות שבועי</label>
-              <input id="input-min-weekly-shifts" class="m3-input tabular" type="number" min="0" max="7" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(s.minWeeklyShifts ?? 5)}" data-setting-input="minWeeklyShifts" />
+              <input id="input-min-weekly-shifts" class="m3-input tabular" dir="ltr" type="number" min="0" max="7" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(s.minWeeklyShifts ?? 5)}" data-setting-input="minWeeklyShifts" />
             </div>
           </div>
 
@@ -3681,13 +3837,13 @@ function renderSettingsView() {
                 ${isSecurity ? `מינימום אבטחה (${activeMinWage.hourly.toFixed(2)} ₪)` : `מינימום 2026 (${activeMinWage.hourly.toFixed(2)} ₪)`}
               </button>
             </label>
-            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100000" value="${escapeHtml(s.hourlyRate)}" data-setting-input="hourlyRate" />
+            <input id="input-hourly-rate" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100000" value="${escapeHtml(s.hourlyRate)}" data-setting-input="hourlyRate" />
           </div>`
             : `
           <div class="field-row-2">
             <div class="field-group">
               <label class="field-label" for="input-monthly-salary">שכר חודשי ברוטו (₪)</label>
-              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="next" min="0" max="10000000" value="${escapeHtml(s.monthlySalary)}" data-setting-input="monthlySalary" />
+              <input id="input-monthly-salary" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="next" min="0" max="10000000" value="${escapeHtml(s.monthlySalary)}" data-setting-input="monthlySalary" />
             </div>
             <div class="field-group">
               <label class="field-label" for="select-divisor">מכסת שעות חודשית</label>
@@ -3700,7 +3856,7 @@ function renderSettingsView() {
           </div>
           <div style="margin-bottom:14px">
             <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="set-min-wage-monthly">
-              הגדר ${activeMinWage.label} (${activeMinWage.monthly.toLocaleString('he-IL')} ₪)
+              הגדר ${activeMinWage.label} (${formatNumberIL(activeMinWage.monthly)} ₪)
             </button>
           </div>`
         }
@@ -3721,11 +3877,11 @@ function renderSettingsView() {
             ? `<div class="field-row-2">
                 <div class="field-group">
                   <label class="field-label" for="input-travel-daily" title="תקרה יומית: 22.60 ₪ ליום">דמי נסיעות ליום עבודה (₪)</label>
-                  <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="next" min="0" max="10000" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
+                  <input id="input-travel-daily" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="next" min="0" max="10000" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="input-travel-cap" title="למשל מחיר חופשי חודשי (0 = ללא תקרה)">תקרת נסיעות חודשית (₪)</label>
-                  <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100000" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
+                  <input id="input-travel-cap" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100000" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
                 </div>
               </div>`
             : ''
@@ -3736,7 +3892,7 @@ function renderSettingsView() {
           <div class="m3-accordion-body">
             <div class="field-group" style="margin-bottom:0">
               <label class="field-label" for="input-global-ot" title="מתווסף לברוטו ולפנסיה בחודשים עם שעות עבודה בפועל (0 = לפי שעות בפועל)">גמול שעות נוספות גלובלי חודשי (₪ ברוטו)</label>
-              <input id="input-global-ot" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="1000000" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
+              <input id="input-global-ot" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="1000000" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
             </div>
           </div>
         </details>
@@ -3866,7 +4022,7 @@ function renderSettingsView() {
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="2">+2 משוחרר/ת</button>
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="1">+1 תואר</button>
           </div>
-          <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="50" value="${escapeHtml(s.creditPoints)}" data-setting-input="creditPoints" />
+          <input id="input-credit-points" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="50" value="${escapeHtml(s.creditPoints)}" data-setting-input="creditPoints" />
         </div>
 
         <div class="m3-switch-row" title="כולל זיכוי מס 35% לפי סעיף 45א">
@@ -3891,7 +4047,7 @@ function renderSettingsView() {
                              s.enablePension
                                ? `<div class="field-group">
                                     <label class="field-label" for="input-pension-pct">אחוז עובד לפנסיה (%)</label>
-                                    <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
+                                    <input id="input-pension-pct" class="m3-input tabular" dir="ltr" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
                                   </div>`
                                : ''
                            }
@@ -3977,7 +4133,7 @@ function renderSettingsView() {
           <label class="m3-btn m3-btn-outlined m3-btn-sm" style="cursor:pointer">
             <span class="icon">${ICONS.upload}</span>
             <span>שחזור מגיבוי</span>
-            <input type="file" accept=".json,application/json" id="input-json-restore" class="sr-only" />
+            <input type="file" accept=".json,application/json" id="input-json-restore" class="sr-only" aria-label="ייבוא קובץ גיבוי JSON" />
           </label>
           <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="load-samples">טען דוגמה</button>
         </div>
@@ -3991,7 +4147,7 @@ function renderSettingsView() {
                     .map(
                       (tpl) => `
                     <span class="template-chip-wrap">
-                      <span class="m3-chip active">${escapeHtml(tpl.name)} <bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi></span>
+                      <span class="m3-chip active"><bdi>${escapeHtml(tpl.name)}</bdi> <bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi></span>
                       <button type="button" class="template-chip-del" data-action="delete-custom-template" data-id="${escapeHtml(tpl.id)}" aria-label="מחק תבנית ${escapeHtml(tpl.name)}">×</button>
                     </span>`,
                     )
@@ -4007,11 +4163,11 @@ function renderSettingsView() {
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="input-default-break">הפסקה כברירת מחדל (דק׳)</label>
-                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="1440" step="1" inputmode="numeric" enterkeyhint="next" value="${escapeHtml(s.defaultBreakMinutes)}" data-setting-input="defaultBreakMinutes" />
+                <input id="input-default-break" class="m3-input tabular" dir="ltr" type="number" min="0" max="1440" step="1" inputmode="numeric" enterkeyhint="next" value="${escapeHtml(s.defaultBreakMinutes)}" data-setting-input="defaultBreakMinutes" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="input-night-bonus">תוספת הסכמית ללילה (%)</label>
-                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="200" step="any" inputmode="decimal" enterkeyhint="done" value="${escapeHtml(s.nightBonusPercent)}" data-setting-input="nightBonusPercent" />
+                <input id="input-night-bonus" class="m3-input tabular" dir="ltr" type="number" min="0" max="200" step="any" inputmode="decimal" enterkeyhint="done" value="${escapeHtml(s.nightBonusPercent)}" data-setting-input="nightBonusPercent" />
               </div>
             </div>
 
@@ -4239,7 +4395,18 @@ function renderShiftModal(shift, rerenderClass) {
           </button>
         </div>
 
-        <form id="shift-form">
+        <form id="shift-form" novalidate>
+          ${
+            state.modal?.restoredDraft
+              ? `<div class="insight-banner info" style="margin-bottom:12px">
+                   <span class="icon">${ICONS.info}</span>
+                   <div style="flex:1">
+                     <strong>שוחזרה טיוטת משמרת שלא נשמרה</strong>
+                   </div>
+                   <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="discard-shift-draft">נקה טיוטה</button>
+                 </div>`
+              : ''
+          }
           ${state.modal?.error ? `<div class="error-box" role="alert">${escapeHtml(state.modal.error)}</div>` : ''}
 
           <!-- Entry Type Selector (Work vs Paid Leave) -->
@@ -4278,7 +4445,7 @@ function renderShiftModal(shift, rerenderClass) {
                   (tpl) => `
                 <button type="button" class="m3-chip active" data-action="apply-custom-template" data-id="${escapeHtml(tpl.id)}">
                   <span class="icon" style="width:14px;height:14px">${ICONS.bookmark}</span>
-                  <span>${escapeHtml(tpl.name)}</span>
+                  <span><bdi>${escapeHtml(tpl.name)}</bdi></span>
                   <bdi class="ltr-inline">${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)}</bdi>
                 </button>`,
                 )
@@ -4327,7 +4494,7 @@ function renderShiftModal(shift, rerenderClass) {
                 ? `
           <div class="field-group">
             <label class="field-label" for="shift-paid-hours">שעות משולמות ליום</label>
-            <input id="shift-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" enterkeyhint="next" required value="${escapeHtml(shift.paidHours ?? getDefaultLeaveDayHours(norm))}" data-shift-field="paidHours" />
+            <input id="shift-paid-hours" class="m3-input tabular" dir="ltr" type="number" min="0.5" max="24" step="any" inputmode="decimal" enterkeyhint="next" required value="${escapeHtml(shift.paidHours ?? getDefaultLeaveDayHours(norm))}" data-shift-field="paidHours" />
           </div>`
                 : ''
           }
@@ -4346,7 +4513,7 @@ function renderShiftModal(shift, rerenderClass) {
               <div class="field-row-2">
                 <div class="field-group">
                   <label class="field-label" for="shift-break">הפסקה (דקות)</label>
-                  <input id="shift-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(shift.breakMinutes || 0)}" data-shift-field="breakMinutes" />
+                  <input id="shift-break" class="m3-input tabular" dir="ltr" type="number" min="0" max="240" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(shift.breakMinutes || 0)}" data-shift-field="breakMinutes" />
                 </div>
                 <div class="field-group">
                   <label class="field-label">סוג הפסקה</label>
@@ -4371,7 +4538,7 @@ function renderShiftModal(shift, rerenderClass) {
                   shift.useCustomRate
                     ? `
                   <div class="custom-rate-input-wrap">
-                    <input id="shift-custom-rate" class="m3-input tabular" type="number" min="1" max="100000" step="any" inputmode="decimal" enterkeyhint="done" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
+                    <input id="shift-custom-rate" class="m3-input tabular" dir="ltr" type="number" min="1" max="100000" step="any" inputmode="decimal" enterkeyhint="done" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" aria-label="שכר שעתי מותאם למשמרת" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
                     ${
                       recentCustomRates.length > 0
                         ? `<div class="chip-row">
@@ -4444,6 +4611,7 @@ function renderShiftModal(shift, rerenderClass) {
                   maxlength="40"
                   enterkeyhint="done"
                   placeholder="שמור משמרת זו כתבנית (שם תבנית)..."
+                  aria-label="שם לתבנית משמרת אישית"
                   value="${escapeHtml(state.modal?.templateName || '')}"
                   data-shift-modal-meta="templateName"
                 />
@@ -4544,8 +4712,8 @@ function renderAuthModal(mode, rerenderClass) {
               ${safePhoto ? `<img src="${escapeHtml(safePhoto)}" alt="" referrerpolicy="no-referrer" />` : escapeHtml((u.displayName || u.email || 'U').charAt(0).toUpperCase())}
             </span>
             <div>
-              <div style="font-weight:800;font-size:1.05rem">${escapeHtml(u.displayName || 'משתמש מחובר')}</div>
-              <div style="font-size:0.86rem;color:var(--md-on-surface-variant)">${escapeHtml(u.email || '')}</div>
+              <div style="font-weight:800;font-size:1.05rem"><bdi>${escapeHtml(u.displayName || 'משתמש מחובר')}</bdi></div>
+              <div style="font-size:0.86rem;color:var(--md-on-surface-variant)"><bdi class="ltr-inline">${escapeHtml(u.email || '')}</bdi></div>
               <div class="auth-chip-status" style="margin-top:4px"><span class="status-dot ${getCloudSyncStatusDisplay().dotClass}"></span>${getCloudSyncStatusDisplay().text}</div>
             </div>
           </div>
@@ -4605,7 +4773,7 @@ function renderAuthModal(mode, rerenderClass) {
           <form id="firebase-config-form">
             <div class="field-group">
               <label class="field-label" for="firebase-config-textarea">פרטי חיבור לשירות הענן</label>
-              <textarea id="firebase-config-textarea" class="m3-textarea" placeholder='{\n  "apiKey": "AIza...",\n  "authDomain": "my-app.firebaseapp.com",\n  "projectId": "my-app",\n  "appId": "1:123:web:abc"\n}'>${escapeHtml(textareaValue)}</textarea>
+              <textarea id="firebase-config-textarea" class="m3-textarea" dir="ltr" autocomplete="off" spellcheck="false" placeholder='{\n  "apiKey": "...",\n  "authDomain": "my-app.firebaseapp.com",\n  "projectId": "my-app",\n  "appId": "1:123:web:abc"\n}'>${escapeHtml(textareaValue)}</textarea>
             </div>
             <div class="modal-actions" style="justify-content:space-between">
               ${
@@ -4722,14 +4890,21 @@ function render() {
     }
   } catch (err) {
     console.error('View render error:', err);
+    recordDiagnosticEvent('error', 'view_render', { message: err?.message || 'render_error', tab: state.tab });
     viewHtml = `
       <div class="lazy-loading-box" style="flex-direction:column;gap:12px">
         <span class="icon">${ICONS.warning}</span>
         <span>אירעה שגיאה בהצגת הלשונית. נסה שוב או חזור למסך משמרות.</span>
-        <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="set-tab" data-tab="dashboard">חזרה למשמרות</button>
+        <div class="chip-row" style="justify-content:center">
+          <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="set-tab" data-tab="dashboard">חזרה למשמרות</button>
+          <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="export-json-backup">ייצוא גיבוי (JSON)</button>
+          <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="copy-diagnostics">העתק אבחון</button>
+        </div>
       </div>
     `;
   }
+
+  const showQuickAddFab = state.tab === 'dashboard' && !state.modal;
 
   root.innerHTML = `
     <div class="app-shell">
@@ -4740,6 +4915,14 @@ function render() {
         ${viewHtml}
       </main>
     </div>
+
+    ${
+      showQuickAddFab
+        ? `<button type="button" class="quick-add-fab no-print" data-action="open-add-shift" aria-label="הוספת משמרת חדשה" title="הוספת משמרת חדשה">
+             <span class="icon icon-lg">${ICONS.add}</span>
+           </button>`
+        : ''
+    }
 
     ${renderModal(wasModalOpen)}
   `;
@@ -4788,6 +4971,7 @@ function updateShiftPreviewLive() {
 
 function updatePayslipAuditLive() {
   const panel = document.getElementById('panel-annual-content');
+  const liveHist = panel ? panel.querySelector('#audit-history-slot') : null;
   if (panel && lazyViews.annual?.patchDom) {
     const patched = lazyViews.annual.patchDom(panel, {
       shifts: state.shifts,
@@ -4800,6 +4984,7 @@ function updatePayslipAuditLive() {
     });
     if (patched) return;
   }
+  void liveHist;
   render();
 }
 
@@ -4855,6 +5040,7 @@ document.addEventListener('click', async (e) => {
     case 'set-tab':
       flushPendingSettingsWrite();
       state.tab = target.dataset.tab;
+      recordDiagnosticEvent('info', 'tab_switch', { tab: state.tab });
       ensureLazyTab(state.tab);
       render();
       break;
@@ -4880,6 +5066,64 @@ document.addEventListener('click', async (e) => {
 
     case 'undo-delete':
       undoLastDelete();
+      break;
+
+    case 'undo-delete-samples':
+      await undoDeleteSampleShifts();
+      break;
+
+    case 'undo-audit-clear':
+      if (state.lastClearedAudit?.monthKey && state.lastClearedAudit?.data) {
+        const { monthKey, data } = state.lastClearedAudit;
+        state.lastClearedAudit = null;
+        state.payslipAudit[monthKey] = data;
+        savePayslipAuditStore(state.payslipAudit);
+        showToast('נתוני בדיקת התלוש שוחזרו');
+        render();
+      }
+      break;
+
+    case 'discard-shift-draft':
+      clearShiftDraft();
+      if (state.modal?.type === 'shift') {
+        const sNorm = normalizeSettings(state.settings);
+        const isSec = sNorm.employmentSector === 'security';
+        state.modal.restoredDraft = false;
+        state.modal.dirty = false;
+        state.modal.shift = {
+          ...state.modal.shift,
+          entryType: 'work',
+          startTime: isSec ? '07:00' : '08:00',
+          endTime: isSec ? '16:00' : '17:06',
+          breakMinutes: isSec ? Number(sNorm.defaultBreakMinutes || 0) : Number(sNorm.defaultBreakMinutes || 30),
+          breakPaid: Boolean(sNorm.breakPaid),
+          paidHours: getDefaultLeaveDayHours(sNorm),
+          dayType: 'regular',
+          useCustomRate: false,
+          customHourlyRate: '',
+          usedCompanyShuttle: null,
+          preferredWorkEligible: true,
+          note: '',
+        };
+        render();
+      }
+      break;
+
+    case 'copy-diagnostics':
+      await copyDiagnosticsToClipboard();
+      break;
+
+    case 'dismiss-error-boundary': {
+      state.fatalError = null;
+      const overlay = document.getElementById('sachar-error-boundary');
+      if (overlay) overlay.remove();
+      state.tab = 'dashboard';
+      render();
+      break;
+    }
+
+    case 'reload-app':
+      window.location.reload();
       break;
 
     case 'dismiss-toast':
@@ -4986,9 +5230,26 @@ document.addEventListener('click', async (e) => {
     case 'audit-clear-month': {
       const mk = target.dataset.monthKey;
       if (mk && state.payslipAudit[mk]) {
+        state.lastClearedAudit = { monthKey: mk, data: { ...state.payslipAudit[mk] } };
         delete state.payslipAudit[mk];
         savePayslipAuditStore(state.payslipAudit);
-        showToast('שדות ההשוואה נוקו');
+        showToast('שדות ההשוואה נוקו', {
+          duration: 6000,
+          actionLabel: 'בטל',
+          actionType: 'undo-audit-clear',
+        });
+        render();
+      }
+      break;
+    }
+
+    case 'audit-jump-month': {
+      const yr = Number(target.dataset.year);
+      const mo = Number(target.dataset.month);
+      if (Number.isInteger(yr) && Number.isInteger(mo) && mo >= 1 && mo <= 12) {
+        state.auditYear = yr;
+        state.auditMonth = mo;
+        state.annualSubTab = 'audit';
         render();
       }
       break;
@@ -5524,6 +5785,10 @@ document.addEventListener('click', async (e) => {
       exportForm1520CSV();
       break;
 
+    case 'export-106-csv':
+      exportForm106CSV();
+      break;
+
     case 'export-json-backup':
       exportJsonBackup();
       break;
@@ -5641,8 +5906,10 @@ document.addEventListener('input', (e) => {
           : Number(el.value)
         : el.value;
     if (shiftField === 'note') {
+      if (!state.modal.shift.id) saveShiftDraft(state.modal.shift);
       return;
     }
+    if (!state.modal.shift.id) saveShiftDraft(state.modal.shift);
     updateShiftPreviewLive();
     return;
   }
@@ -5693,6 +5960,7 @@ document.addEventListener('change', (e) => {
   if (shiftField && state.modal?.type === 'shift') {
     state.modal.shift[shiftField] =
       shiftField === 'breakMinutes' || shiftField === 'paidHours' ? Number(el.value || 0) : el.value;
+    if (!state.modal.shift.id) saveShiftDraft(state.modal.shift);
     if (shiftField !== 'note') updateShiftPreviewLive();
     return;
   }
@@ -5845,6 +6113,7 @@ document.addEventListener('keydown', (e) => {
 function promptSwUpdate(worker) {
   if (!worker) return;
   pendingSwWorker = worker;
+  recordDiagnosticEvent('info', 'sw_update_available', { tab: state.tab });
   showToast('גרסה חדשה זמינה', {
     duration: 0,
     actionLabel: 'רענן לעדכון',
@@ -5852,6 +6121,113 @@ function promptSwUpdate(worker) {
     icon: ICONS.info,
     actionIcon: ICONS.refresh,
     dismissible: true,
+  });
+}
+
+async function copyDiagnosticsToClipboard() {
+  const report = buildDiagnosticsReport({
+    appVersion: APP_VERSION_TAG,
+    schemaVersion: SCHEMA_VERSION,
+    lastError: state.fatalError,
+    tab: state.tab,
+    isOffline: state.isOffline,
+  });
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(report);
+      showToast('פרטי האבחון הועתקו (ללא נתוני שכר או משמרות)');
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+  const ta = document.createElement('textarea');
+  ta.value = report;
+  ta.setAttribute('readonly', 'true');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+    showToast('פרטי האבחון הועתקו (ללא נתוני שכר או משמרות)');
+  } catch {
+    showToast('לא ניתן להעתיק אוטומטית — נסה לייצא גיבוי JSON.');
+  } finally {
+    ta.remove();
+  }
+}
+
+function showErrorBoundary(errInfo, kind = 'runtime_error') {
+  state.fatalError = {
+    kind,
+    message: errInfo?.message || String(errInfo || 'Unknown error'),
+    source: errInfo?.source || '',
+    line: Number.isInteger(errInfo?.line) ? errInfo.line : null,
+    col: Number.isInteger(errInfo?.col) ? errInfo.col : null,
+    ts: new Date().toISOString(),
+  };
+  recordDiagnosticEvent('error', kind, {
+    message: state.fatalError.message,
+    source: state.fatalError.source,
+    line: state.fatalError.line,
+    col: state.fatalError.col,
+    tab: state.tab,
+  });
+
+  if (typeof document === 'undefined' || !document.body) return;
+  let overlay = document.getElementById('sachar-error-boundary');
+  if (!overlay) {
+    overlay = document.createElement('div');
+    overlay.id = 'sachar-error-boundary';
+    overlay.className = 'error-boundary-overlay';
+    overlay.setAttribute('role', 'alertdialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'err-boundary-title');
+    document.body.appendChild(overlay);
+  }
+  overlay.innerHTML = `
+    <div class="error-boundary-card">
+      <div class="error-boundary-head">
+        <span class="icon icon-lg">${ICONS.warning}</span>
+        <h2 id="err-boundary-title">אירעה תקלה בלתי צפויה באפליקציה</h2>
+      </div>
+      <p class="modal-body-text">הנתונים השמורים שלך (משמרות והגדרות) לא נפגעו. ניתן לנסות לשחזר את התצוגה, לייצא גיבוי JSON או להעתיק פרטי אבחון טכניים (ללא מידע פיננסי).</p>
+      <div class="chip-row" style="margin-top:12px">
+        <button type="button" class="m3-btn m3-btn-filled m3-btn-sm" data-action="dismiss-error-boundary">נסה לשחזר תצוגה</button>
+        <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="export-json-backup">ייצוא גיבוי נתונים (JSON)</button>
+        <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="copy-diagnostics">העתק פרטי אבחון</button>
+        <button type="button" class="m3-btn m3-btn-outlined m3-btn-sm" data-action="reload-app">טען מחדש</button>
+      </div>
+    </div>
+  `;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (event) => {
+    const msg = event?.message || event?.error?.message || '';
+    // Ignore benign cross-origin / ResizeObserver noise
+    if (!msg || /ResizeObserver loop/i.test(msg)) return;
+    showErrorBoundary(
+      {
+        message: msg,
+        source: event?.filename || '',
+        line: event?.lineno ?? null,
+        col: event?.colno ?? null,
+      },
+      'window_error',
+    );
+  });
+
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event?.reason;
+    const msg = reason?.message || String(reason || 'Unhandled promise rejection');
+    // Log silently for network/offline rejections; escalate unexpected runtime crashes
+    if (/Failed to fetch|NetworkError|auth\/network-request-failed|offline/i.test(msg)) {
+      recordDiagnosticEvent('warn', 'unhandled_network_rejection', { message: msg, tab: state.tab });
+      return;
+    }
+    recordDiagnosticEvent('error', 'unhandled_rejection', { message: msg, tab: state.tab });
   });
 }
 
@@ -5891,3 +6267,7 @@ requestPersistentStorage();
 readStateFromUrl();
 applyThemeAttributes();
 bindFirebaseAuth();
+if (state.pendingShortcutAction === 'add-shift') {
+  state.pendingShortcutAction = null;
+  openShiftModal(null);
+}
