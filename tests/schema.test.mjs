@@ -31,11 +31,11 @@ const EARLIER_ISO = '2026-12-30T10:00:00.000Z';
 const LATER_ISO = '2026-12-30T14:00:00.000Z';
 
 test('S1. SCHEMA_VERSION & stampRecord rev/timestamp/deviceId/deletedAt rules', () => {
-  assert.equal(SCHEMA_VERSION, 2);
+  assert.equal(SCHEMA_VERSION, 3);
 
   // Fresh record: rev starts at 1, deletedAt defaults to null
   const stamped1 = stampRecord({ id: 'sh-1', date: '2026-12-27' }, { deviceId: 'dev-a', now: NOW_ISO });
-  assert.equal(stamped1.schemaVersion, 2);
+  assert.equal(stamped1.schemaVersion, 3);
   assert.equal(stamped1.rev, 1);
   assert.equal(stamped1.updatedAt, NOW_ISO);
   assert.equal(stamped1.deviceId, 'dev-a');
@@ -79,7 +79,7 @@ test('S2. Legacy shift/template/settings migration and strict idempotence', () =
   };
   const mShift1 = migrateShift(legacyShift, DEFAULT_SETTINGS);
   assert.ok(mShift1);
-  assert.equal(mShift1.schemaVersion, 2);
+  assert.equal(mShift1.schemaVersion, 3);
   assert.equal(mShift1.rev, 0);
   assert.equal(mShift1.updatedAt, LEGACY_EPOCH_ISO);
   assert.equal(mShift1.deviceId, 'legacy');
@@ -87,6 +87,7 @@ test('S2. Legacy shift/template/settings migration and strict idempotence', () =
   assert.equal(mShift1.note, 'בוקר');
   assert.equal(mShift1.dayType, 'regular');
   assert.equal(mShift1.entryType, 'work');
+  assert.equal(mShift1.customHourlyRateAgorot, null);
   // Idempotence
   assert.deepEqual(migrateShift(mShift1, DEFAULT_SETTINGS), mShift1);
 
@@ -102,10 +103,11 @@ test('S2. Legacy shift/template/settings migration and strict idempotence', () =
   const legacyTpl = { name: 'משמרת ערב', startTime: '15:00', endTime: '23:00' };
   const mTpl1 = migrateTemplate(legacyTpl);
   assert.ok(mTpl1);
-  assert.equal(mTpl1.schemaVersion, 2);
+  assert.equal(mTpl1.schemaVersion, 3);
   assert.equal(mTpl1.rev, 0);
   assert.equal(mTpl1.deletedAt, null);
   assert.equal(mTpl1.deviceId, 'legacy');
+  assert.equal(mTpl1.customHourlyRateAgorot, null);
   assert.deepEqual(migrateTemplate(mTpl1), mTpl1);
 
   // Legacy settings with nested customTemplates and junk keys
@@ -116,9 +118,10 @@ test('S2. Legacy shift/template/settings migration and strict idempotence', () =
   };
   const mSet1 = migrateSettings(legacySettings);
   assert.ok(mSet1);
-  assert.equal(mSet1.schemaVersion, 2);
+  assert.equal(mSet1.schemaVersion, 3);
   assert.equal(mSet1.rev, 0);
   assert.equal(mSet1.hourlyRate, 48.5);
+  assert.equal(mSet1.hourlyRateAgorot, 4850);
   assert.equal('customTemplates' in mSet1, false);
   assert.equal('unknownLegacyField' in mSet1, false);
   assert.deepEqual(migrateSettings(mSet1), mSet1);
@@ -165,7 +168,7 @@ test('S4. Backup v3 -> migrate -> v4 export -> import round-trip preserves trash
   const migratedV3 = migrateBackup(v3Backup, DEFAULT_SETTINGS);
   assert.ok(migratedV3);
   assert.equal(migratedV3.version, 3);
-  assert.equal(migratedV3.schemaVersion, 2);
+  assert.equal(migratedV3.schemaVersion, 3);
   assert.equal(migratedV3.shifts.length, 1);
   assert.equal(migratedV3.templates.length, 1);
   assert.equal(migratedV3.trashCount, 0);
@@ -190,7 +193,7 @@ test('S4. Backup v3 -> migrate -> v4 export -> import round-trip preserves trash
     exportedAt: NOW_ISO,
   });
   assert.equal(v4.version, 4);
-  assert.equal(v4.schemaVersion, 2);
+  assert.equal(v4.schemaVersion, 3);
   assert.equal(v4.shifts.length, 1);
   assert.equal(v4.templates.length, 1);
   assert.equal(v4.trash.shifts.length, 1);
@@ -386,4 +389,145 @@ test('S10. firestore.rules supports Stage 2 metadata and keeps changed-keys-only
   assert.ok(rulesText.includes('request.resource.data.diff(resource.data).affectedKeys()'));
   assert.ok(rulesText.includes('allow delete: if isOwner(userId);'));
   assert.ok(rulesText.includes('match /{document=**} {\n      allow read, write: if false;'));
+});
+
+test('S11. Schema v2 -> v3 migration preserves exact agorot (user-typed rates), idempotent & junk-safe', () => {
+  const v2Settings = {
+    schemaVersion: 2,
+    rev: 4,
+    updatedAt: EARLIER_ISO,
+    deviceId: 'dev-old',
+    hourlyRate: 39.11,
+    monthlySalary: 8190.55,
+    travelDaily: 22.6,
+    travelMonthlyCap: 500.25,
+    globalOvertimePay: 1200.05,
+  };
+  const mSet = migrateSettings(v2Settings);
+  assert.equal(mSet.schemaVersion, 3);
+  assert.equal(mSet.rev, 4);
+  assert.equal(mSet.hourlyRateAgorot, 3911);
+  assert.equal(mSet.hourlyRate, 39.11);
+  assert.equal(mSet.monthlySalaryAgorot, 819055);
+  assert.equal(mSet.monthlySalary, 8190.55);
+  assert.equal(mSet.travelDailyAgorot, 2260);
+  assert.equal(mSet.travelDaily, 22.6);
+  assert.equal(mSet.travelMonthlyCapAgorot, 50025);
+  assert.equal(mSet.travelMonthlyCap, 500.25);
+  assert.equal(mSet.globalOvertimePayAgorot, 120005);
+  assert.equal(mSet.globalOvertimePay, 1200.05);
+  assert.deepEqual(migrateSettings(mSet), mSet);
+
+  // Pure v3 input (only *Agorot keys) preserves exact agorot and derives shekel fields
+  const v3OnlySettings = {
+    schemaVersion: 3,
+    hourlyRateAgorot: 4235,
+    travelDailyAgorot: 1995,
+  };
+  const mV3Only = migrateSettings(v3OnlySettings);
+  assert.equal(mV3Only.hourlyRateAgorot, 4235);
+  assert.equal(mV3Only.hourlyRate, 42.35);
+  assert.equal(mV3Only.travelDailyAgorot, 1995);
+  assert.equal(mV3Only.travelDaily, 19.95);
+
+  // Junk money values never crash and fall back safely
+  const junkSet = migrateSettings({
+    hourlyRate: NaN,
+    monthlySalary: Infinity,
+    travelDaily: -5,
+    travelMonthlyCap: 'abc',
+    globalOvertimePay: {},
+  });
+  assert.equal(Number.isInteger(junkSet.hourlyRateAgorot), true);
+  assert.equal(junkSet.travelDailyAgorot, 0);
+  assert.equal(Number.isInteger(junkSet.travelMonthlyCapAgorot), true);
+  assert.equal(Number.isInteger(junkSet.globalOvertimePayAgorot), true);
+
+  // Shift & template customHourlyRate preservation
+  const v2Shift = {
+    schemaVersion: 2,
+    id: 'sh-v2',
+    date: '2026-04-10',
+    startTime: '07:00',
+    endTime: '16:00',
+    customHourlyRate: 39.11,
+  };
+  const mShift = migrateShift(v2Shift, DEFAULT_SETTINGS);
+  assert.equal(mShift.schemaVersion, 3);
+  assert.equal(mShift.customHourlyRateAgorot, 3911);
+  assert.equal(mShift.customHourlyRate, 39.11);
+  assert.deepEqual(migrateShift(mShift, DEFAULT_SETTINGS), mShift);
+
+  const v3ShiftOnly = {
+    schemaVersion: 3,
+    id: 'sh-v3',
+    date: '2026-04-11',
+    startTime: '07:00',
+    endTime: '16:00',
+    customHourlyRateAgorot: 5175,
+  };
+  const mV3Shift = migrateShift(v3ShiftOnly, DEFAULT_SETTINGS);
+  assert.equal(mV3Shift.customHourlyRateAgorot, 5175);
+  assert.equal(mV3Shift.customHourlyRate, 51.75);
+
+  const v2Tpl = {
+    schemaVersion: 2,
+    id: 'tpl-v2',
+    name: 'מיוחדת',
+    startTime: '08:00',
+    endTime: '17:00',
+    customHourlyRate: 56.64,
+  };
+  const mTpl = migrateTemplate(v2Tpl);
+  assert.equal(mTpl.schemaVersion, 3);
+  assert.equal(mTpl.customHourlyRateAgorot, 5664);
+  assert.equal(mTpl.customHourlyRate, 56.64);
+  assert.deepEqual(migrateTemplate(mTpl), mTpl);
+});
+
+test('S12. Old v1/v2 backup exports import cleanly into schema v3 integer agorot', () => {
+  const v1Backup = {
+    version: 1,
+    settings: { hourlyRate: 39.11, travelDaily: 22.6 },
+    shifts: [{ id: 'o1', date: '2026-03-01', startTime: '08:00', endTime: '16:00', customHourlyRate: 44.55 }],
+  };
+  const imp1 = migrateBackup(v1Backup, DEFAULT_SETTINGS);
+  assert.equal(imp1.schemaVersion, 3);
+  assert.equal(imp1.settings.hourlyRateAgorot, 3911);
+  assert.equal(imp1.settings.travelDailyAgorot, 2260);
+  assert.equal(imp1.shifts[0].customHourlyRateAgorot, 4455);
+
+  const v2Backup = {
+    version: 2,
+    settings: { hourlyRate: 50.05 },
+    shifts: [{ id: 'o2', date: '2026-03-02', startTime: '08:00', endTime: '16:00', customHourlyRate: null }],
+    customTemplates: [{ id: 't2', name: 'ערב', startTime: '16:00', endTime: '23:00', customHourlyRate: 49.99 }],
+  };
+  const imp2 = migrateBackup(v2Backup, DEFAULT_SETTINGS);
+  assert.equal(imp2.schemaVersion, 3);
+  assert.equal(imp2.settings.hourlyRateAgorot, 5005);
+  assert.equal(imp2.shifts[0].customHourlyRateAgorot, null);
+  assert.equal(imp2.templates[0].customHourlyRateAgorot, 4999);
+});
+
+test('S13. firestore.rules accepts both v2 shekel and v3 integer agorot fields', () => {
+  const rulesText = readFileSync(new URL('../firestore.rules', import.meta.url), 'utf8');
+  for (const field of [
+    'hourlyRate',
+    'hourlyRateAgorot',
+    'monthlySalary',
+    'monthlySalaryAgorot',
+    'travelDaily',
+    'travelDailyAgorot',
+    'travelMonthlyCap',
+    'travelMonthlyCapAgorot',
+    'globalOvertimePay',
+    'globalOvertimePayAgorot',
+    'customHourlyRate',
+    'customHourlyRateAgorot',
+  ]) {
+    assert.ok(rulesText.includes(`'${field}'`), `Missing field '${field}' in firestore.rules`);
+  }
+  assert.ok(rulesText.includes('isNonNegInt'), 'Missing integer validator isNonNegInt');
+  assert.ok(rulesText.includes('isNullableAgorot'), 'Missing nullable integer validator isNullableAgorot');
 });
