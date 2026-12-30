@@ -4,11 +4,45 @@
  * seamless Local/Demo mode fallback, and runtime Firebase config support.
  */
 import { DEFAULT_SETTINGS } from './israeliLaborLaw.js';
+import { SCHEMA_VERSION, normalizeIsoTimestamp, stampRecord } from './schema.js';
 
 const RUNTIME_CONFIG_KEY = 'sachar_firebase_runtime_config_v1';
 const LOCAL_SETTINGS_KEY = 'sachar_local_settings_v1';
 const LOCAL_SHIFTS_KEY = 'sachar_local_shifts_v1';
 const LOCAL_TEMPLATES_KEY = 'sachar_local_templates_v1';
+const DEVICE_ID_KEY = 'sachar_device_id_v1';
+
+let cachedDeviceId = null;
+let firestoreCacheMode = 'persistent'; // 'persistent' | 'memory'
+let firestoreCacheFallbackNote = '';
+
+/**
+ * Stable per-device identifier stored in localStorage (in-memory fallback if storage blocked).
+ */
+export function getDeviceId() {
+  if (cachedDeviceId) return cachedDeviceId;
+  try {
+    const existing = localStorage.getItem(DEVICE_ID_KEY);
+    if (existing && existing.trim()) {
+      cachedDeviceId = existing.trim().slice(0, 64);
+      return cachedDeviceId;
+    }
+    const created = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`.slice(0, 64);
+    localStorage.setItem(DEVICE_ID_KEY, created);
+    cachedDeviceId = created;
+    return cachedDeviceId;
+  } catch {
+    cachedDeviceId = `dev-mem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`.slice(0, 64);
+    return cachedDeviceId;
+  }
+}
+
+export function getFirestoreCacheStatus() {
+  return {
+    mode: firestoreCacheMode,
+    fallbackNote: firestoreCacheFallbackNote,
+  };
+}
 
 let appInstance = null;
 let authInstance = null;
@@ -203,9 +237,20 @@ async function ensureFirestore() {
               tabManager: fsMod.persistentMultipleTabManager(),
             }),
           });
-        } catch {
-          // Fallback if Firestore was already initialized or IndexedDB is restricted
-          dbInstance = fsMod.getFirestore(base.app);
+          firestoreCacheMode = 'persistent';
+          firestoreCacheFallbackNote = '';
+        } catch (persistErr) {
+          console.warn('Persistent Firestore cache unavailable, falling back to memory cache:', persistErr);
+          try {
+            dbInstance = fsMod.initializeFirestore(base.app, {
+              localCache: fsMod.memoryLocalCache(),
+            });
+          } catch {
+            dbInstance = fsMod.getFirestore(base.app);
+          }
+          firestoreCacheMode = 'memory';
+          firestoreCacheFallbackNote =
+            'מטמון קבוע בדפדפן אינו זמין — פועל במטמון זיכרון זמני (הנתונים מסונכרנים בענן אך לא יישמרו לא מקוון לאחר סגירה)';
         }
       }
 
@@ -302,10 +347,29 @@ export async function logoutFirebase() {
   }
 }
 
+function normalizeBoundaryDoc(raw, id = null) {
+  const src = raw && typeof raw === 'object' ? { ...raw } : {};
+  if (id !== null) src.id = id;
+  if ('updatedAt' in src) {
+    const iso = normalizeIsoTimestamp(src.updatedAt, null);
+    if (iso) src.updatedAt = iso;
+    else delete src.updatedAt;
+  }
+  if ('deletedAt' in src) {
+    src.deletedAt = src.deletedAt ? normalizeIsoTimestamp(src.deletedAt, null) : null;
+  }
+  return src;
+}
+
 /**
  * Subscribe to real-time user settings, shifts, and custom templates from Firestore.
+ * Normalizes legacy Firestore Timestamps to ISO-8601 strings at the read boundary
+ * and preserves Stage 2 sync metadata (`schemaVersion`, `rev`, `updatedAt`, `deviceId`, `deletedAt`, `conflictOf`).
  */
-export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = null, onError }) {
+export function subscribeCloudData(
+  uid,
+  { onSettings, onShifts, onTemplates = null, onError, onCacheStatus = null },
+) {
   if (!uid) return () => {};
   let active = true;
   let unsubSettings = null;
@@ -318,6 +382,10 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
       if (!ready || !db || !fsMod) {
         if (onError) onError(error || new Error('חיבור לסנכרון הענן נכשל (בדוק חיבור לרשת)'));
         return;
+      }
+
+      if (typeof onCacheStatus === 'function') {
+        onCacheStatus(getFirestoreCacheStatus());
       }
 
       const settingsRef = fsMod.doc(db, 'users', uid, 'meta', 'settings');
@@ -334,8 +402,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
             fromCache: Boolean(snap.metadata?.fromCache),
           };
           if (snap.exists()) {
-            const raw = snap.data() || {};
-            const { updatedAt: _omit, ...cleanData } = raw;
+            const cleanData = normalizeBoundaryDoc(snap.data());
             onSettings({ ...DEFAULT_SETTINGS, ...cleanData }, meta);
           } else {
             onSettings(null, meta);
@@ -355,9 +422,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
           };
           const list = [];
           snap.forEach((docSnap) => {
-            const raw = docSnap.data() || {};
-            const { updatedAt: _omit, ...cleanShift } = raw;
-            list.push({ id: docSnap.id, ...cleanShift });
+            list.push(normalizeBoundaryDoc(docSnap.data(), docSnap.id));
           });
           onShifts(list, meta);
         },
@@ -376,9 +441,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
             };
             const list = [];
             snap.forEach((docSnap) => {
-              const raw = docSnap.data() || {};
-              const { updatedAt: _omit, ...cleanTpl } = raw;
-              list.push({ id: docSnap.id, ...cleanTpl });
+              list.push(normalizeBoundaryDoc(docSnap.data(), docSnap.id));
             });
             onTemplates(list, meta);
           },
@@ -398,89 +461,236 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
   };
 }
 
-export async function saveCloudSettings(uid, settings) {
+function stripIdForDoc(record) {
+  const { id: _id, ...payload } = record || {};
+  return payload;
+}
+
+export async function saveCloudSettings(
+  uid,
+  settings,
+  { prevRev = 0, incrementRev = true, now } = {},
+) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין לשמירת הגדרות');
-  const { updatedAt: _omit, ...cleanPatch } = settings || {};
+  const deviceId = getDeviceId();
+  const isoNow = normalizeIsoTimestamp(now, null) || new Date().toISOString();
+  const baseRev = Number.isInteger(prevRev) && prevRev >= 0 ? prevRev : 0;
+  const nextRev = incrementRev ? baseRev + 1 : Math.max(1, baseRev);
+  const { updatedAt: _omit, schemaVersion: _sv, rev: _rv, deviceId: _dv, ...cleanPatch } = settings || {};
+  const meta = {
+    schemaVersion: SCHEMA_VERSION,
+    rev: nextRev,
+    updatedAt: isoNow,
+    deviceId,
+  };
   const ref = fsMod.doc(db, 'users', uid, 'meta', 'settings');
-  await fsMod.setDoc(ref, { ...cleanPatch, updatedAt: fsMod.serverTimestamp() }, { merge: true });
+  await fsMod.setDoc(ref, { ...cleanPatch, ...meta }, { merge: true });
+  return meta;
 }
 
-export async function upsertCloudShift(uid, shift) {
+export async function upsertCloudShift(uid, shift, { incrementRev = true, now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין לשמירת משמרת');
-  const ref = fsMod.doc(db, 'users', uid, 'shifts', shift.id);
-  const { id, updatedAt: _omit, ...payload } = shift;
-  await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() });
+  const stamped = stampRecord(shift, {
+    deviceId: getDeviceId(),
+    now,
+    incrementRev,
+    maxConflictOfLen: 128,
+  });
+  const ref = fsMod.doc(db, 'users', uid, 'shifts', stamped.id);
+  await fsMod.setDoc(ref, stripIdForDoc(stamped));
+  return stamped;
 }
 
-export async function deleteCloudShift(uid, shiftId) {
+/**
+ * Soft-delete a shift in Firestore (sets `deletedAt`, bumps `rev`, updates `updatedAt` & `deviceId`).
+ * Use `purgeCloudShift` for permanent hard deletion from trash.
+ */
+export async function deleteCloudShift(uid, shiftOrId, { prevRev, now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין למחיקת משמרת');
-  await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'shifts', shiftId));
+  const isoNow = normalizeIsoTimestamp(now, null) || new Date().toISOString();
+  const deviceId = getDeviceId();
+  if (shiftOrId && typeof shiftOrId === 'object' && shiftOrId.id) {
+    const base = Number.isInteger(prevRev) ? { ...shiftOrId, rev: prevRev } : shiftOrId;
+    const stamped = stampRecord(base, {
+      deviceId,
+      now: isoNow,
+      incrementRev: true,
+      deletedAt: isoNow,
+      maxConflictOfLen: 128,
+    });
+    await fsMod.setDoc(fsMod.doc(db, 'users', uid, 'shifts', stamped.id), stripIdForDoc(stamped), {
+      merge: true,
+    });
+    return stamped;
+  }
+  const shiftId = String(shiftOrId || '');
+  if (!shiftId) throw new Error('מזהה משמרת חסר למחיקה');
+  const nextRev = Number.isInteger(prevRev) && prevRev >= 0 ? prevRev + 1 : 1;
+  const patch = {
+    schemaVersion: SCHEMA_VERSION,
+    rev: nextRev,
+    updatedAt: isoNow,
+    deviceId,
+    deletedAt: isoNow,
+  };
+  await fsMod.setDoc(fsMod.doc(db, 'users', uid, 'shifts', shiftId), patch, { merge: true });
+  return { id: shiftId, ...patch };
 }
 
-export async function upsertCloudTemplate(uid, template) {
+/**
+ * Permanently delete a shift document from Firestore (trash purge only).
+ */
+export async function purgeCloudShift(uid, shiftId) {
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין למחיקת משמרת לצמיתות');
+  await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'shifts', String(shiftId)));
+}
+
+export async function upsertCloudTemplate(uid, template, { incrementRev = true, now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין לשמירת תבנית');
-  const ref = fsMod.doc(db, 'users', uid, 'templates', template.id);
-  const { id, updatedAt: _omit, ...payload } = template;
-  await fsMod.setDoc(ref, { ...payload, updatedAt: fsMod.serverTimestamp() });
+  const stamped = stampRecord(template, {
+    deviceId: getDeviceId(),
+    now,
+    incrementRev,
+    maxConflictOfLen: 64,
+  });
+  const ref = fsMod.doc(db, 'users', uid, 'templates', stamped.id);
+  await fsMod.setDoc(ref, stripIdForDoc(stamped));
+  return stamped;
 }
 
-export async function deleteCloudTemplate(uid, templateId) {
+/**
+ * Soft-delete a custom template in Firestore.
+ * Use `purgeCloudTemplate` for permanent hard deletion from trash.
+ */
+export async function deleteCloudTemplate(uid, templateOrId, { prevRev, now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
   if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין למחיקת תבנית');
-  await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'templates', templateId));
+  const isoNow = normalizeIsoTimestamp(now, null) || new Date().toISOString();
+  const deviceId = getDeviceId();
+  if (templateOrId && typeof templateOrId === 'object' && templateOrId.id) {
+    const base = Number.isInteger(prevRev) ? { ...templateOrId, rev: prevRev } : templateOrId;
+    const stamped = stampRecord(base, {
+      deviceId,
+      now: isoNow,
+      incrementRev: true,
+      deletedAt: isoNow,
+      maxConflictOfLen: 64,
+    });
+    await fsMod.setDoc(fsMod.doc(db, 'users', uid, 'templates', stamped.id), stripIdForDoc(stamped), {
+      merge: true,
+    });
+    return stamped;
+  }
+  const templateId = String(templateOrId || '');
+  if (!templateId) throw new Error('מזהה תבנית חסר למחיקה');
+  const nextRev = Number.isInteger(prevRev) && prevRev >= 0 ? prevRev + 1 : 1;
+  const patch = {
+    schemaVersion: SCHEMA_VERSION,
+    rev: nextRev,
+    updatedAt: isoNow,
+    deviceId,
+    deletedAt: isoNow,
+  };
+  await fsMod.setDoc(fsMod.doc(db, 'users', uid, 'templates', templateId), patch, { merge: true });
+  return { id: templateId, ...patch };
+}
+
+/**
+ * Permanently delete a template document from Firestore (trash purge only).
+ */
+export async function purgeCloudTemplate(uid, templateId) {
+  const { ready, db, fsMod } = await ensureFirestore();
+  if (!ready || !db || !fsMod || !uid) throw new Error('סנכרון הענן אינו זמין למחיקת תבנית לצמיתות');
+  await fsMod.deleteDoc(fsMod.doc(db, 'users', uid, 'templates', String(templateId)));
 }
 
 const FIRESTORE_BATCH_CHUNK = 450;
 
-export async function batchUpsertCloudTemplates(uid, templates) {
+export async function batchUpsertCloudTemplates(uid, templates, { incrementRev = true, now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid || !templates?.length) return;
-  for (let i = 0; i < templates.length; i += FIRESTORE_BATCH_CHUNK) {
-    const chunk = templates.slice(i, i + FIRESTORE_BATCH_CHUNK);
+  if (!ready || !db || !fsMod || !uid || !templates?.length) return [];
+  const deviceId = getDeviceId();
+  const isoNow = normalizeIsoTimestamp(now, null) || new Date().toISOString();
+  const stampedList = templates.map((tpl) =>
+    stampRecord(tpl, { deviceId, now: isoNow, incrementRev, maxConflictOfLen: 64 }),
+  );
+  for (let i = 0; i < stampedList.length; i += FIRESTORE_BATCH_CHUNK) {
+    const chunk = stampedList.slice(i, i + FIRESTORE_BATCH_CHUNK);
     const batch = fsMod.writeBatch(db);
     for (const tpl of chunk) {
-      const { id, updatedAt: _omit, ...payload } = tpl;
-      batch.set(fsMod.doc(db, 'users', uid, 'templates', id), {
-        ...payload,
-        updatedAt: fsMod.serverTimestamp(),
-      });
+      batch.set(fsMod.doc(db, 'users', uid, 'templates', tpl.id), stripIdForDoc(tpl));
     }
     await batch.commit();
   }
+  return stampedList;
 }
 
-export async function batchUpsertCloudShifts(uid, shifts) {
+export async function batchUpsertCloudShifts(uid, shifts, { incrementRev = true, now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid || !shifts?.length) return;
-  for (let i = 0; i < shifts.length; i += FIRESTORE_BATCH_CHUNK) {
-    const chunk = shifts.slice(i, i + FIRESTORE_BATCH_CHUNK);
+  if (!ready || !db || !fsMod || !uid || !shifts?.length) return [];
+  const deviceId = getDeviceId();
+  const isoNow = normalizeIsoTimestamp(now, null) || new Date().toISOString();
+  const stampedList = shifts.map((shift) =>
+    stampRecord(shift, { deviceId, now: isoNow, incrementRev, maxConflictOfLen: 128 }),
+  );
+  for (let i = 0; i < stampedList.length; i += FIRESTORE_BATCH_CHUNK) {
+    const chunk = stampedList.slice(i, i + FIRESTORE_BATCH_CHUNK);
     const batch = fsMod.writeBatch(db);
     for (const shift of chunk) {
-      const { id, updatedAt: _omit, ...payload } = shift;
-      batch.set(fsMod.doc(db, 'users', uid, 'shifts', id), {
-        ...payload,
-        updatedAt: fsMod.serverTimestamp(),
-      });
+      batch.set(fsMod.doc(db, 'users', uid, 'shifts', shift.id), stripIdForDoc(shift));
     }
     await batch.commit();
   }
+  return stampedList;
 }
 
-export async function batchDeleteCloudShifts(uid, shiftIds) {
+/**
+ * Soft-delete a batch of shifts (keeps legacy name with Stage 2 soft-delete semantics).
+ * Accepts shift objects (preferred, preserves full doc + rev+1) or shift ID strings.
+ */
+export async function batchDeleteCloudShifts(uid, shiftsOrIds, { now } = {}) {
   const { ready, db, fsMod } = await ensureFirestore();
-  if (!ready || !db || !fsMod || !uid || !shiftIds?.length) return;
-  for (let i = 0; i < shiftIds.length; i += FIRESTORE_BATCH_CHUNK) {
-    const chunk = shiftIds.slice(i, i + FIRESTORE_BATCH_CHUNK);
+  if (!ready || !db || !fsMod || !uid || !shiftsOrIds?.length) return [];
+  const deviceId = getDeviceId();
+  const isoNow = normalizeIsoTimestamp(now, null) || new Date().toISOString();
+  const results = [];
+  for (let i = 0; i < shiftsOrIds.length; i += FIRESTORE_BATCH_CHUNK) {
+    const chunk = shiftsOrIds.slice(i, i + FIRESTORE_BATCH_CHUNK);
     const batch = fsMod.writeBatch(db);
-    for (const id of chunk) {
-      batch.delete(fsMod.doc(db, 'users', uid, 'shifts', id));
+    for (const item of chunk) {
+      if (item && typeof item === 'object' && item.id) {
+        const stamped = stampRecord(item, {
+          deviceId,
+          now: isoNow,
+          incrementRev: true,
+          deletedAt: isoNow,
+          maxConflictOfLen: 128,
+        });
+        batch.set(fsMod.doc(db, 'users', uid, 'shifts', stamped.id), stripIdForDoc(stamped), {
+          merge: true,
+        });
+        results.push(stamped);
+      } else if (item) {
+        const id = String(item);
+        const patch = {
+          schemaVersion: SCHEMA_VERSION,
+          rev: 1,
+          updatedAt: isoNow,
+          deviceId,
+          deletedAt: isoNow,
+        };
+        batch.set(fsMod.doc(db, 'users', uid, 'shifts', id), patch, { merge: true });
+        results.push({ id, ...patch });
+      }
     }
     await batch.commit();
   }
+  return results;
 }
 
 /**
@@ -501,7 +711,7 @@ export const localStore = {
     try {
       const rawShifts = localStorage.getItem(LOCAL_SHIFTS_KEY);
       const parsed = rawShifts ? JSON.parse(rawShifts) : [];
-      return Array.isArray(parsed) && parsed.length > 0;
+      return Array.isArray(parsed) && parsed.some((sh) => sh && !sh.deletedAt);
     } catch {
       return false;
     }
