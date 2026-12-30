@@ -10,7 +10,10 @@ import {
   getSecurityHavraaDays,
   getSecurityMinimumWage,
   ISRAEL_LABOR_LAW_2026,
+  buildBackupPayload,
+  parseBackupPayload,
   sanitizeCustomTemplates,
+  sanitizePayslipAudit,
   sanitizeShiftForStorage,
   SECURITY_CONTRACT_PRESET,
   SECURITY_SECTOR_LAW_2026,
@@ -2162,6 +2165,94 @@ test('81. Payslip audit live DOM patching updates diffs & diagnostics without re
   assert.equal(panel.querySelector('#audit-summary-slot').innerHTML, '');
   assert.equal(panel.querySelector('#audit-diagnostics-slot').innerHTML, '');
   assert.ok(panel.querySelector('[data-audit-status="totalHours"]').innerHTML.includes('ממתין להזנה'));
+});
+
+test('82. Backup export/import includes sanitized payslipAudit & remains backward compatible with v1/v2 backups', () => {
+  const dirtyAudit = JSON.parse(
+    '{"2026-12":{"totalHours":"182.5","netSalary":9500,"badKey":123,"workPay":-5,"havraaPay":"NaN","travelPay":99999999},"2026-13":{"netSalary":100},"bad":{"netSalary":100},"__proto__":{"netSalary":100}}',
+  );
+  assert.deepEqual(sanitizePayslipAudit(dirtyAudit), {
+    '2026-12': {
+      totalHours: '182.5',
+      netSalary: '9500',
+    },
+  });
+
+  const payload = buildBackupPayload({
+    settings: DEFAULT_SETTINGS,
+    shifts: [{ id: 'sh-1', date: '2026-12-27', startTime: '07:00', endTime: '16:00' }],
+    customTemplates: [{ id: 't1', name: 'בוקר', startTime: '07:00', endTime: '16:00' }],
+    payslipAudit: dirtyAudit,
+    exportedAt: '2026-12-30T00:00:00.000Z',
+  });
+  assert.equal(payload.version, 3);
+  assert.deepEqual(payload.payslipAudit, {
+    '2026-12': { totalHours: '182.5', netSalary: '9500' },
+  });
+
+  const restored = parseBackupPayload(payload, DEFAULT_SETTINGS);
+  assert.equal(restored.version, 3);
+  assert.equal(restored.shifts.length, 1);
+  assert.equal(restored.customTemplates.length, 1);
+  assert.equal(restored.auditMonthCount, 1);
+  assert.deepEqual(restored.payslipAudit, {
+    '2026-12': { totalHours: '182.5', netSalary: '9500' },
+  });
+
+  // Legacy v1 backup: no payslipAudit, customTemplates nested inside settings
+  const v1 = parseBackupPayload(
+    {
+      version: 1,
+      settings: {
+        hourlyRate: 45,
+        customTemplates: [{ name: 'ישנה', startTime: '08:00', endTime: '16:00' }],
+      },
+      shifts: [{ id: 'old-1', date: '2026-06-01', startTime: '08:00', endTime: '16:00' }],
+    },
+    DEFAULT_SETTINGS,
+  );
+  assert.equal(v1.version, 1);
+  assert.equal(v1.shifts.length, 1);
+  assert.equal(v1.customTemplates.length, 1);
+  assert.deepEqual(v1.payslipAudit, {});
+  assert.equal(v1.auditMonthCount, 0);
+
+  // Legacy v2 backup: no payslipAudit, top-level customTemplates
+  const v2 = parseBackupPayload(
+    {
+      version: 2,
+      settings: { hourlyRate: 45 },
+      shifts: [],
+      customTemplates: [{ name: 'v2', startTime: '07:00', endTime: '15:00' }],
+    },
+    DEFAULT_SETTINGS,
+  );
+  assert.equal(v2.version, 2);
+  assert.equal(v2.customTemplates.length, 1);
+  assert.deepEqual(v2.payslipAudit, {});
+  assert.equal(v2.auditMonthCount, 0);
+
+  assert.equal(parseBackupPayload({ settings: {} }), null);
+});
+
+test('83. 2026 legal constant objects include official sourceUrl and verifiedOn provenance metadata', () => {
+  const objects = [
+    ['ISRAEL_LABOR_LAW_2026', ISRAEL_LABOR_LAW_2026, ['btl.gov.il']],
+    ['SECURITY_SECTOR_LAW_2026', SECURITY_SECTOR_LAW_2026, ['gov.il']],
+    ['ISRAEL_TAX_2026', ISRAEL_TAX_2026, ['gov.il']],
+    ['PREFERRED_WORK_2026', PREFERRED_WORK_2026, ['btl.gov.il']],
+  ];
+  for (const [name, obj, allowedHosts] of objects) {
+    assert.equal(obj.verifiedOn, '2026-12-30', `${name}.verifiedOn must be 2026-12-30`);
+    assert.equal(typeof obj.sourceUrl, 'string', `${name}.sourceUrl must be a string`);
+    const parsed = new URL(obj.sourceUrl);
+    assert.equal(parsed.protocol, 'https:', `${name}.sourceUrl must use https`);
+    assert.ok(
+      allowedHosts.some((h) => parsed.hostname === h || parsed.hostname.endsWith(`.${h}`)),
+      `${name}.sourceUrl host ${parsed.hostname} must match official source`,
+    );
+  }
+  assert.ok(new URL(ISRAEL_TAX_2026.btlSourceUrl).hostname.endsWith('btl.gov.il'));
 });
 
 
