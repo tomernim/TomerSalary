@@ -209,7 +209,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
           <div class="field-row-2">
             <div class="field-group">
               <label class="field-label" for="bulk-break">הפסקה (דקות)</label>
-              <input id="bulk-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" value="${Number(bulk.breakMinutes || 0)}" data-bulk-field="breakMinutes" />
+              <input id="bulk-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(bulk.breakMinutes || 0)}" data-bulk-field="breakMinutes" />
             </div>
             <div class="field-group">
               <label class="field-label">סוג הפסקה</label>
@@ -249,7 +249,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
             !isMiluim
               ? `<div class="field-group">
                   <label class="field-label" for="bulk-paid-hours">שעות משולמות ליום</label>
-                  <input id="bulk-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" value="${escapeHtml(bulk.paidHours ?? getDefaultLeaveDayHours(s))}" data-bulk-field="paidHours" />
+                  <input id="bulk-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" enterkeyhint="next" value="${escapeHtml(bulk.paidHours ?? getDefaultLeaveDayHours(s))}" data-bulk-field="paidHours" />
                 </div>`
               : ''
           }
@@ -258,7 +258,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
 
           <div class="field-group">
             <label class="field-label" for="bulk-note">הערה משותפת (אופציונלי)</label>
-            <input id="bulk-note" class="m3-input" type="text" maxlength="1000" placeholder="למשל: משמרת שער ראשי / חופשה שנתית / צו מילואים..." value="${escapeHtml(bulk.note || '')}" data-bulk-field="note" />
+            <input id="bulk-note" class="m3-input" type="text" maxlength="1000" enterkeyhint="done" placeholder="למשל: משמרת שער ראשי / חופשה שנתית / צו מילואים..." value="${escapeHtml(bulk.note || '')}" data-bulk-field="note" />
           </div>
 
           <!-- Multi-Date Picker Mini Calendar -->
@@ -314,6 +314,7 @@ export function renderBulkShiftModal({ bulk, settings, existingShifts, customTem
               class="m3-input"
               type="text"
               maxlength="40"
+              enterkeyhint="done"
               placeholder="שם לתבנית אישית (למשל: בוקר שער צפוני)"
               value="${escapeHtml(bulk.templateName || '')}"
               data-bulk-field="templateName"
