@@ -546,7 +546,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
           </thead>
           <tbody>
             ${rows
-              .map((r) => {
+              .map((r, idx) => {
                 const rawVal = inputs[r.key] ?? '';
                 const actual = getActual(r.key);
                 const diff = actual !== null ? Math.round((actual - r.expected) * 100) / 100 : null;
@@ -593,6 +593,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                       type="number"
                       step="any"
                       inputmode="decimal"
+                      enterkeyhint="${idx === rows.length - 1 ? 'done' : 'next'}"
                       class="m3-input audit-input tabular" dir="ltr"
                       placeholder="${r.unit === 'hours' ? 'שעות' : '₪'}"
                       aria-label="${escapeHtml(r.label)} בתלוש המעסיק"
