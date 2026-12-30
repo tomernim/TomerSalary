@@ -3738,3 +3738,52 @@ button:disabled {
   }
 }
 
+/* Stage 2: Trash / Recycle Bin List */
+.trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trash-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--md-surface-low);
+}
+
+.trash-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.trash-item-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--md-on-surface);
+}
+
+.trash-item-meta {
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+}
+
+.trash-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trash-empty-state {
+  font-size: 0.86rem;
+  color: var(--md-on-surface-variant);
+  padding: 6px 2px;
+}
+
