@@ -326,6 +326,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
 
       unsubSettings = fsMod.onSnapshot(
         settingsRef,
+        { includeMetadataChanges: true },
         (snap) => {
           if (!active) return;
           const meta = {
@@ -345,6 +346,7 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
 
       unsubShifts = fsMod.onSnapshot(
         shiftsRef,
+        { includeMetadataChanges: true },
         (snap) => {
           if (!active) return;
           const meta = {
@@ -365,15 +367,20 @@ export function subscribeCloudData(uid, { onSettings, onShifts, onTemplates = nu
       if (typeof onTemplates === 'function') {
         unsubTemplates = fsMod.onSnapshot(
           templatesRef,
+          { includeMetadataChanges: true },
           (snap) => {
             if (!active) return;
+            const meta = {
+              hasPendingWrites: Boolean(snap.metadata?.hasPendingWrites),
+              fromCache: Boolean(snap.metadata?.fromCache),
+            };
             const list = [];
             snap.forEach((docSnap) => {
               const raw = docSnap.data() || {};
               const { updatedAt: _omit, ...cleanTpl } = raw;
               list.push({ id: docSnap.id, ...cleanTpl });
             });
-            onTemplates(list);
+            onTemplates(list, meta);
           },
           (err) => active && onError && onError(err),
         );
