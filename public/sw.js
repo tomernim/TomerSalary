@@ -1,5 +1,5 @@
 /* Sachar+ Offline-First PWA Service Worker (GitHub Pages subpath-safe) */
-const CACHE_NAME = 'sachar-pwa-v1';
+const CACHE_NAME = 'sachar-pwa-v2';
 const APP_SHELL = [
   './',
   './index.html',
@@ -15,9 +15,14 @@ self.addEventListener('install', (event) => {
     caches
       .open(CACHE_NAME)
       .then((cache) => cache.addAll(APP_SHELL))
-      .then(() => self.skipWaiting())
-      .catch(() => self.skipWaiting()),
+      .catch(() => {}),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -26,8 +31,7 @@ self.addEventListener('activate', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))),
-      )
-      .then(() => self.clients.claim()),
+      ),
   );
 });
 
@@ -37,17 +41,20 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Never intercept cross-origin APIs (Firebase Auth, Firestore, Google OAuth, Fonts API)
+  // Never intercept or cache cross-origin APIs (Firestore, Firebase Auth, Gemini API, Google OAuth, Fonts API)
   if (url.origin !== self.location.origin) return;
+
+  // Never cache Firebase Hosting reserved auth/API paths
+  if (url.pathname.startsWith('/__/')) return;
 
   // Navigation requests: Network-first with cached shell fallback
   if (req.mode === 'navigate' || req.headers.get('accept')?.includes('text/html')) {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          if (res && res.ok) {
+          if (res && res.ok && res.type === 'basic') {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy));
+            caches.open(CACHE_NAME).then((c) => c.put('./index.html', copy)).catch(() => {});
           }
           return res;
         })
@@ -56,18 +63,37 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets & Vite hashed chunks: Stale-while-revalidate
+  // Vite hashed chunks & lazy tabs: Cache-first with runtime caching so visited tabs work offline
+  if (url.pathname.includes('/assets/')) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req)
+          .then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              const copy = res.clone();
+              caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => Response.error());
+      }),
+    );
+    return;
+  }
+
+  // Same-origin static assets: Stale-while-revalidate with safe offline fallback
   event.respondWith(
     caches.match(req).then((cached) => {
       const networkFetch = fetch(req)
         .then((res) => {
           if (res && res.ok && res.type === 'basic') {
             const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy));
+            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
 
       return cached || networkFetch;
     }),
