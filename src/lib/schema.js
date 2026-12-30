@@ -7,6 +7,7 @@
 import {
   DEFAULT_SETTINGS,
   ENTRY_TYPE_IDS,
+  SETTINGS_MONEY_FIELDS,
   clampSettingsPatch,
   normalizeSettings,
   sanitizeCustomTemplates,
@@ -14,9 +15,32 @@ import {
   sanitizeShiftForStorage,
 } from './israeliLaborLaw.js';
 import { isValidYMDString } from './israeliHolidays.js';
+import { fromAgorot, toAgorot } from './money.js';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const LEGACY_EPOCH_ISO = '1970-01-01T00:00:00.000Z';
+
+/**
+ * Schema v3 Money Fields Inventory (stored as exact integer agorot, 1 NIS = 100 agorot)
+ * --------------------------------------------------------------------------------------
+ * Settings (/users/{uid}/meta/settings):
+ *   - hourlyRate        -> hourlyRateAgorot       (e.g. 39.11 -> 3911)
+ *   - monthlySalary     -> monthlySalaryAgorot    (e.g. 8190  -> 819000)
+ *   - travelDaily       -> travelDailyAgorot      (e.g. 22.6  -> 2260)
+ *   - travelMonthlyCap  -> travelMonthlyCapAgorot (0 = no cap)
+ *   - globalOvertimePay -> globalOvertimePayAgorot
+ * Shift (/users/{uid}/shifts/{shiftId}):
+ *   - customHourlyRate  -> customHourlyRateAgorot (nullable int > 0)
+ * Template (/users/{uid}/templates/{templateId}):
+ *   - customHourlyRate  -> customHourlyRateAgorot (nullable int > 0)
+ *
+ * Companion shekel fields remain synchronized via `fromAgorot(...)` for UI & v2 rule compatibility.
+ */
+export const SCHEMA_V3_MONEY_FIELDS = Object.freeze({
+  settings: Object.freeze(SETTINGS_MONEY_FIELDS.map(([sh, ag]) => Object.freeze({ shekel: sh, agorot: ag }))),
+  shift: Object.freeze([Object.freeze({ shekel: 'customHourlyRate', agorot: 'customHourlyRateAgorot' })]),
+  template: Object.freeze([Object.freeze({ shekel: 'customHourlyRate', agorot: 'customHourlyRateAgorot' })]),
+});
 
 const HHMM_RE = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
 const NON_WORK_ENTRY_TYPES = new Set(ENTRY_TYPE_IDS.filter((id) => id !== 'work'));
@@ -199,6 +223,14 @@ export function migrateShift(raw, fallbackSettings = DEFAULT_SETTINGS) {
       if (!startOk || !endOk) return null;
     }
 
+    const hasAg =
+      raw.customHourlyRateAgorot !== null &&
+      raw.customHourlyRateAgorot !== undefined &&
+      raw.customHourlyRateAgorot !== '';
+    const hasSh =
+      raw.customHourlyRate !== null &&
+      raw.customHourlyRate !== undefined &&
+      raw.customHourlyRate !== '';
     const sanitized = sanitizeShiftForStorage(
       {
         ...raw,
@@ -208,10 +240,20 @@ export function migrateShift(raw, fallbackSettings = DEFAULT_SETTINGS) {
             : buildDeterministicLegacyId('sh-leg', [dateStr, entryType, raw.startTime, raw.endTime]),
         date: dateStr,
         entryType,
+        ...(hasAg && Number.isInteger(Number(raw.customHourlyRateAgorot))
+          ? { customHourlyRateAgorot: Number(raw.customHourlyRateAgorot) }
+          : {}),
+        ...(!hasAg && hasSh && Number.isFinite(Number(raw.customHourlyRate))
+          ? { customHourlyRateAgorot: toAgorot(raw.customHourlyRate) }
+          : {}),
       },
       fallbackSettings,
     );
     if (!sanitized) return null;
+
+    if (sanitized.customHourlyRateAgorot !== null) {
+      sanitized.customHourlyRate = fromAgorot(sanitized.customHourlyRateAgorot);
+    }
 
     const migrated = {
       ...sanitized,
@@ -256,6 +298,10 @@ export function migrateTemplate(raw) {
     ]);
     if (!sanitized) return null;
 
+    if (sanitized.customHourlyRateAgorot !== null) {
+      sanitized.customHourlyRate = fromAgorot(sanitized.customHourlyRateAgorot);
+    }
+
     const migrated = {
       ...sanitized,
       schemaVersion: SCHEMA_VERSION,
@@ -284,7 +330,10 @@ export function migrateSettings(raw) {
   try {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const clamped = clampSettingsPatch(raw);
-    const normalized = normalizeSettings(clamped);
+    const inputForNormalize = Number(raw.schemaVersion) >= 3
+      ? { ...clamped, schemaVersion: raw.schemaVersion }
+      : clamped;
+    const normalized = normalizeSettings(inputForNormalize);
     return {
       ...normalized,
       schemaVersion: SCHEMA_VERSION,
