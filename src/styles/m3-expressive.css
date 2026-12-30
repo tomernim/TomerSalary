@@ -843,6 +843,7 @@ button:disabled {
 
 .m3-btn-group-grid-2,
 .m3-btn-group-grid-3,
+.m3-btn-group-grid-4,
 .m3-btn-group-grid-5 {
   display: grid;
   width: 100%;
@@ -855,6 +856,10 @@ button:disabled {
 
 .m3-btn-group-grid-3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.m3-btn-group-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .m3-btn-group-grid-5 {
@@ -3358,6 +3363,46 @@ button:disabled {
 
 .audit-diff-neg {
   color: var(--md-error);
+}
+
+/* Stage 3: Constants provenance footer, source links & retroactive delta controls */
+.constants-provenance {
+  margin: 10px 0 0;
+  font-size: 0.78rem;
+  color: var(--md-on-surface-variant);
+  opacity: 0.85;
+}
+
+.constants-provenance a,
+.constants-source-links a {
+  color: var(--md-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.constants-source-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.78rem;
+  margin-top: 2px;
+}
+
+.delta-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 640px) {
+  .delta-controls-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .m3-btn-group-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* Print-only full monthly payslip (hidden on screen) */
