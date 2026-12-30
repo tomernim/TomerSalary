@@ -16,6 +16,9 @@
  */
 
 export const ISRAEL_TAX_2026 = {
+  sourceUrl: 'https://www.gov.il/he/departments/israel_tax_authority',
+  btlSourceUrl: 'https://www.btl.gov.il/Insurance/Rates/Pages/default.aspx',
+  verifiedOn: '2026-12-30',
   CREDIT_POINT_MONTHLY: 242.0,
   CREDIT_POINT_ANNUAL: 2904.0,
   // Monthly income tax brackets (Earned income — 2026 law, frozen for 2027)
