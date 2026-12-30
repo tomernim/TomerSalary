@@ -611,7 +611,7 @@ export function buildBackupPayload({
 }
 
 /**
- * Parse and sanitize a JSON backup payload (backward compatible with v1/v2 backups without payslipAudit).
+ * Parse and sanitize a JSON backup payload (backward compatible with v1/v2/v3 backups and supports v4 trash/templates).
  * Returns null if the payload structure is invalid.
  */
 export function parseBackupPayload(parsed, fallbackSettings = DEFAULT_SETTINGS) {
@@ -626,18 +626,31 @@ export function parseBackupPayload(parsed, fallbackSettings = DEFAULT_SETTINGS) 
   const validShifts = parsed.shifts
     .map((sh) => sanitizeShiftForStorage(sh, shiftSettings))
     .filter(Boolean);
-  const rawTemplates = Array.isArray(parsed.customTemplates)
-    ? parsed.customTemplates
-    : Array.isArray(parsed.settings?.customTemplates)
-      ? parsed.settings.customTemplates
-      : [];
+  const rawTemplates = Array.isArray(parsed.templates)
+    ? parsed.templates
+    : Array.isArray(parsed.customTemplates)
+      ? parsed.customTemplates
+      : Array.isArray(parsed.settings?.customTemplates)
+        ? parsed.settings.customTemplates
+        : [];
   const validTemplates = sanitizeCustomTemplates(rawTemplates);
+  const rawTrashShifts = Array.isArray(parsed.trash?.shifts) ? parsed.trash.shifts : [];
+  const rawTrashTemplates = Array.isArray(parsed.trash?.templates) ? parsed.trash.templates : [];
+  const validTrashShifts = rawTrashShifts
+    .map((sh) => sanitizeShiftForStorage(sh, shiftSettings))
+    .filter(Boolean);
+  const validTrashTemplates = sanitizeCustomTemplates(rawTrashTemplates);
   const validAudit = sanitizePayslipAudit(parsed.payslipAudit);
   return {
     version: Number(parsed.version || 1),
     settings: validSettings,
     shifts: validShifts,
+    templates: validTemplates,
     customTemplates: validTemplates,
+    trash: {
+      shifts: validTrashShifts,
+      templates: validTrashTemplates,
+    },
     payslipAudit: validAudit,
     auditMonthCount: Object.keys(validAudit).length,
   };
