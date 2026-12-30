@@ -12,7 +12,6 @@ import {
   SECURITY_ROLES,
   SECURITY_SECTOR_LAW_2026,
   SECURITY_SECTOR_PRESET,
-  buildBackupPayload,
   calculatePayroll,
   clampSettingsPatch,
   formatCurrencyILS,
@@ -24,7 +23,6 @@ import {
   getSecurityHavraaDays,
   getSecurityMinimumWage,
   normalizeSettings,
-  parseBackupPayload,
   parseDateYMD,
   previewSingleShift,
   sanitizeCustomTemplates,
@@ -32,6 +30,21 @@ import {
   sanitizeShiftForStorage,
   summarizePayrollSubset,
 } from './lib/israeliLaborLaw.js';
+import {
+  SCHEMA_VERSION,
+  buildBackupV4,
+  computeAggregateSyncState,
+  diffRecords,
+  getActiveRecords,
+  mergeRemoteRecord,
+  mergeRemoteSettings,
+  migrateBackup,
+  migrateSettings,
+  migrateShift,
+  migrateTemplate,
+  splitTrash,
+  stampRecord,
+} from './lib/schema.js';
 import {
   getIsraeliHolidayInfo,
   getLocalTodayYMD,
@@ -55,10 +68,14 @@ import {
   deleteCloudShift,
   deleteCloudTemplate,
   getActiveFirebaseConfig,
+  getDeviceId,
+  getFirestoreCacheStatus,
   initFirebaseIfConfigured,
   loginWithGoogle,
   logoutFirebase,
   localStore,
+  purgeCloudShift,
+  purgeCloudTemplate,
   saveCloudSettings,
   saveRuntimeConfig,
   subscribeAuth,
@@ -71,6 +88,9 @@ import {
 const CLOCK_STORAGE_KEY = 'sachar_live_clock_start_v1';
 const AUDIT_STORAGE_KEY = 'sachar_payslip_audit_v1';
 const THEME_CACHE_KEY = 'sachar_theme_cache_v1';
+const PRE_MIGRATION_BACKUP_PREFIX = 'sachar_pre_migration_backup_';
+const CLOUD_MIGRATION_BATCH_LIMIT = 100;
+const CONFLICT_TOAST_THROTTLE_MS = 8000;
 const SHIFT_LIST_PAGE_SIZE = 15;
 const HERO_SPIN_PERIOD_SEC = 40;
 const HERO_SPIN_EPOCH_MS = Date.now();
@@ -172,7 +192,9 @@ const state = {
   filter: 'all', // 'all' | 'overtime' | 'night' | 'rest' | 'leave'
   settings: { ...DEFAULT_SETTINGS },
   shifts: [],
+  trashShifts: [],
   customTemplates: [],
+  trashTemplates: [],
   user: null,
   firebaseReady: false,
   firebaseSource: 'none',
@@ -180,12 +202,17 @@ const state = {
   cloudSynced: false,
   cloudFromCache: false,
   cloudHasPendingWrites: false,
+  cloudLoadedSettings: false,
+  cloudLoadedShifts: false,
+  cloudLoadedTemplates: false,
   cloudPendingSettings: false,
   cloudPendingShifts: false,
   cloudPendingTemplates: false,
   cloudCacheSettings: false,
   cloudCacheShifts: false,
   cloudCacheTemplates: false,
+  lastSyncedAt: null,
+  cacheFallbackNote: '',
   settingsSaveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
   cloudError: '',
   pendingLocalImport: null, // array of unsynced local shifts when logged into cloud
@@ -217,6 +244,84 @@ let settingsSavedFadeTimer = null;
 let pendingSwWorker = null;
 let swRefreshing = false;
 let hasCheckedLocalMigrationForUid = null;
+let syncedShiftBaseline = new Map();
+let syncedTemplateBaseline = new Map();
+let syncedSettingsBaseline = null;
+const migratedCloudUids = new Set();
+const migratedCloudDocKeys = new Set();
+let lastConflictToastAt = 0;
+
+function savePreMigrationBackupOnce(snapshotObj) {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(PRE_MIGRATION_BACKUP_PREFIX)) {
+        return false; // Already backed up once
+      }
+    }
+    const key = `${PRE_MIGRATION_BACKUP_PREFIX}${getLocalTodayYMD()}`;
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        savedAt: new Date().toISOString(),
+        schemaTarget: SCHEMA_VERSION,
+        ...snapshotObj,
+      }),
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function notifyConflictThrottled() {
+  const now = Date.now();
+  if (now - lastConflictToastAt < CONFLICT_TOAST_THROTTLE_MS) return;
+  lastConflictToastAt = now;
+  showToast('רשומה עודכנה במכשיר אחר');
+}
+
+function persistLocalShifts() {
+  return localStore.saveShifts([...state.shifts, ...state.trashShifts]);
+}
+
+function persistLocalTemplates() {
+  return localStore.saveTemplates([...state.customTemplates, ...state.trashTemplates]);
+}
+
+function resetCloudBaselines() {
+  syncedShiftBaseline = new Map();
+  syncedTemplateBaseline = new Map();
+  syncedSettingsBaseline = null;
+  state.cloudLoadedSettings = false;
+  state.cloudLoadedShifts = false;
+  state.cloudLoadedTemplates = false;
+  state.lastSyncedAt = null;
+}
+
+function applyShiftMapToState(shiftMap) {
+  const all = [...shiftMap.values()];
+  const { active, trash } = splitTrash(all);
+  if (state.undoDelete) {
+    const hiddenId = state.undoDelete.shift.id;
+    state.shifts = active.filter((s) => s.id !== hiddenId);
+  } else {
+    state.shifts = active;
+  }
+  state.trashShifts = trash.sort((a, b) =>
+    String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')),
+  );
+}
+
+function applyTemplateMapToState(tplMap) {
+  const all = [...tplMap.values()];
+  const { active, trash } = splitTrash(all);
+  state.customTemplates = active.slice(0, 12);
+  state.trashTemplates = trash.sort((a, b) =>
+    String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')),
+  );
+}
 
 // Lazy-loaded tab view modules (downloaded only when opened)
 const lazyViews = {
@@ -541,7 +646,8 @@ function getFilteredPayroll() {
 
   const monthRefYmd = getViewReferenceYmd();
   const monthPrefix = getMonthKey(state.viewYear, state.viewMonth) + '-';
-  const payrollAll = calculatePayroll(state.shifts, state.settings, { referenceYmd: monthRefYmd });
+  const activeShifts = getActiveRecords(state.shifts);
+  const payrollAll = calculatePayroll(activeShifts, state.settings, { referenceYmd: monthRefYmd });
   const monthShifts = payrollAll.shifts.filter((s) => String(s.date || '').startsWith(monthPrefix));
   const monthWeekKeys = new Set(monthShifts.map((s) => s.weekKey));
   const weeks = payrollAll.weeks.filter((w) => monthWeekKeys.has(w.weekKey));
@@ -590,7 +696,7 @@ function getPreferredWorkSummary() {
     return preferredMemo.value;
   }
   const value = calculatePreferredWorkProgress({
-    shifts: state.shifts,
+    shifts: getActiveRecords(state.shifts),
     settings: normalizeSettings(state.settings),
     todayYmd,
   });
@@ -700,37 +806,70 @@ function setSettingsSaveState(nextState) {
 }
 
 function recomputeCloudSyncFlags() {
-  state.cloudHasPendingWrites = Boolean(
-    state.cloudPendingSettings ||
-      state.cloudPendingShifts ||
-      state.cloudPendingTemplates ||
-      (state.user && Object.keys(pendingSettingsPatch).length > 0),
-  );
-  state.cloudFromCache = Boolean(
-    state.cloudCacheSettings || state.cloudCacheShifts || state.cloudCacheTemplates,
-  );
+  const agg = computeAggregateSyncState({
+    isOffline: state.isOffline,
+    cloudError: state.cloudError,
+    pendingSettings: state.cloudPendingSettings,
+    pendingShifts: state.cloudPendingShifts,
+    pendingTemplates: state.cloudPendingTemplates,
+    hasLocalPendingPatch: Boolean(state.user && Object.keys(pendingSettingsPatch).length > 0),
+    loadedSettings: state.cloudLoadedSettings,
+    loadedShifts: state.cloudLoadedShifts,
+    loadedTemplates: state.cloudLoadedTemplates,
+    cacheSettings: state.cloudCacheSettings,
+    cacheShifts: state.cloudCacheShifts,
+    cacheTemplates: state.cloudCacheTemplates,
+    lastSyncedAt: state.lastSyncedAt,
+  });
+  state.cloudHasPendingWrites = agg.hasPendingWrites;
+  state.cloudFromCache = agg.fromCache;
+  if (agg.status === 'cached' || agg.status === 'synced') {
+    state.cloudSynced = true;
+  }
+  if (
+    state.user &&
+    !state.isOffline &&
+    !state.cloudError &&
+    agg.allLoaded &&
+    !agg.hasPendingWrites &&
+    !agg.fromCache
+  ) {
+    state.lastSyncedAt = new Date().toISOString();
+    agg.text = computeAggregateSyncState({
+      isOffline: false,
+      cloudError: '',
+      pendingSettings: false,
+      pendingShifts: false,
+      pendingTemplates: false,
+      hasLocalPendingPatch: false,
+      loadedSettings: true,
+      loadedShifts: true,
+      loadedTemplates: true,
+      cacheSettings: false,
+      cacheShifts: false,
+      cacheTemplates: false,
+      lastSyncedAt: state.lastSyncedAt,
+    }).text;
+  }
+  return agg;
 }
 
 function getCloudSyncStatusDisplay() {
-  if (state.isOffline) {
-    return {
-      text: state.cloudHasPendingWrites ? 'לא מקוון · ממתין להעלאה' : 'לא מקוון (שמור מקומית)',
-      dotClass: 'local',
-    };
-  }
-  if (state.cloudError) {
-    return { text: 'שגיאת סנכרון', dotClass: 'error' };
-  }
-  if (state.cloudHasPendingWrites) {
-    return { text: 'ממתין להעלאה...', dotClass: 'pending' };
-  }
-  if (state.cloudSynced && state.cloudFromCache) {
-    return { text: 'מטמון מקומי (ממתין לשרת)', dotClass: 'cached' };
-  }
-  if (state.cloudSynced) {
-    return { text: 'מסונכרן לענן', dotClass: 'online' };
-  }
-  return { text: 'מסנכרן...', dotClass: 'pending' };
+  return computeAggregateSyncState({
+    isOffline: state.isOffline,
+    cloudError: state.cloudError,
+    pendingSettings: state.cloudPendingSettings,
+    pendingShifts: state.cloudPendingShifts,
+    pendingTemplates: state.cloudPendingTemplates,
+    hasLocalPendingPatch: Boolean(state.user && Object.keys(pendingSettingsPatch).length > 0),
+    loadedSettings: state.cloudLoadedSettings,
+    loadedShifts: state.cloudLoadedShifts,
+    loadedTemplates: state.cloudLoadedTemplates,
+    cacheSettings: state.cloudCacheSettings,
+    cacheShifts: state.cloudCacheShifts,
+    cacheTemplates: state.cloudCacheTemplates,
+    lastSyncedAt: state.lastSyncedAt,
+  });
 }
 
 function updateSyncStatusDom() {
@@ -774,8 +913,12 @@ function flushPendingSettingsWrite() {
   updateSyncStatusDom();
 
   if (state.user) {
-    raceWithOfflineGrace(saveCloudSettings(state.user.uid, patch))
-      .then(() => {
+    const prevRev = Number.isInteger(state.settings.rev) ? state.settings.rev : 0;
+    raceWithOfflineGrace(saveCloudSettings(state.user.uid, patch, { prevRev }))
+      .then((outcome) => {
+        if (outcome?.res) {
+          state.settings = { ...state.settings, ...outcome.res };
+        }
         if (Object.keys(pendingSettingsPatch).length === 0) {
           setSettingsSaveState('saved');
         }
@@ -785,6 +928,7 @@ function flushPendingSettingsWrite() {
         showToast(translateFirebaseError(err));
       });
   } else {
+    state.settings = stampRecord(state.settings, { deviceId: getDeviceId(), incrementRev: true });
     const ok = localStore.saveSettings(state.settings);
     if (ok) {
       setSettingsSaveState('saved');
@@ -820,11 +964,16 @@ async function persistSettings(patch) {
     // Cancel overlapping debounced keys so direct click wins
     for (const k of Object.keys(clamped)) delete pendingSettingsPatch[k];
     try {
-      await raceWithOfflineGrace(saveCloudSettings(state.user.uid, clamped));
+      const prevRev = Number.isInteger(state.settings.rev) ? state.settings.rev : 0;
+      const outcome = await raceWithOfflineGrace(saveCloudSettings(state.user.uid, clamped, { prevRev }));
+      if (outcome?.res) {
+        state.settings = { ...state.settings, ...outcome.res };
+      }
     } catch (err) {
       showToast(translateFirebaseError(err));
     }
   } else {
+    state.settings = stampRecord(state.settings, { deviceId: getDeviceId(), incrementRev: true });
     const ok = localStore.saveSettings(state.settings);
     if (!ok) showToast('אזהרה: אחסון הדפדפן מלא או חסום — השינוי זמני בלבד.');
   }
@@ -912,6 +1061,11 @@ async function saveShift(shiftObj) {
     return;
   }
 
+  const existingShift = shiftObj.id
+    ? state.shifts.find((s) => s.id === shiftObj.id) ||
+      syncedShiftBaseline.get(shiftObj.id) ||
+      state.trashShifts.find((s) => s.id === shiftObj.id)
+    : null;
   const shift = sanitizeShiftForStorage(
     {
       ...shiftObj,
@@ -926,6 +1080,14 @@ async function saveShift(shiftObj) {
     }
     return;
   }
+  const shiftWithMeta = existingShift
+    ? {
+        ...shift,
+        rev: Number.isInteger(existingShift.rev) ? existingShift.rev : 0,
+        schemaVersion: SCHEMA_VERSION,
+        deletedAt: null,
+      }
+    : { ...shift, rev: 0, schemaVersion: SCHEMA_VERSION, deletedAt: null };
 
   const fromLiveClock = Boolean(state.modal?.fromLiveClock);
   state.isSavingShift = true;
@@ -934,28 +1096,37 @@ async function saveShift(shiftObj) {
     render();
   }
 
-  const parsed = parseDateYMD(shift.date);
+  const parsed = parseDateYMD(shiftWithMeta.date);
   state.viewYear = parsed.year;
   state.viewMonth = parsed.month;
 
   try {
     if (state.user) {
-      const outcome = await raceWithOfflineGrace(upsertCloudShift(state.user.uid, shift));
+      const outcome = await raceWithOfflineGrace(upsertCloudShift(state.user.uid, shiftWithMeta));
+      if (outcome?.res) {
+        syncedShiftBaseline.set(outcome.res.id, outcome.res);
+      }
       showToast(
         outcome.queuedOffline
           ? 'המשמרת נשמרה מקומית ותסונכרן אוטומטית עם חזרת החיבור'
           : 'המשמרת נשמרה וסונכרנה לענן',
       );
     } else {
-      const idx = state.shifts.findIndex((s) => s.id === shift.id);
+      const stamped = stampRecord(shiftWithMeta, {
+        deviceId: getDeviceId(),
+        incrementRev: true,
+        deletedAt: null,
+      });
+      const idx = state.shifts.findIndex((s) => s.id === stamped.id);
       if (idx >= 0) {
         const next = [...state.shifts];
-        next[idx] = shift;
+        next[idx] = stamped;
         state.shifts = next;
       } else {
-        state.shifts = [...state.shifts, shift];
+        state.shifts = [...state.shifts, stamped];
       }
-      const ok = localStore.saveShifts(state.shifts);
+      state.trashShifts = state.trashShifts.filter((s) => s.id !== stamped.id);
+      const ok = persistLocalShifts();
       showToast(ok ? 'המשמרת נשמרה בהצלחה' : 'המשמרת נשמרה בזיכרון הפעיל (שגיאת אחסון מקומי)');
     }
 
@@ -1027,9 +1198,12 @@ async function saveBulkShifts(bulk) {
           : `נשמרו וסונכרנו ${toSave.length} משמרות לענן`,
       );
     } else {
-      state.shifts = [...state.shifts, ...toSave];
-      localStore.saveShifts(state.shifts);
-      showToast(`נשמרו ${toSave.length} משמרות בהצלחה`);
+      const stampedBatch = toSave.map((sh) =>
+        stampRecord(sh, { deviceId: getDeviceId(), incrementRev: true, deletedAt: null }),
+      );
+      state.shifts = [...state.shifts, ...stampedBatch];
+      persistLocalShifts();
+      showToast(`נשמרו ${stampedBatch.length} משמרות בהצלחה`);
     }
 
     const firstParsed = parseDateYMD(dates[0]);
@@ -1049,12 +1223,25 @@ function commitPendingUndoDelete() {
   clearTimeout(timerId);
   state.undoDelete = null;
 
+  const isoNow = new Date().toISOString();
+  const tombstoned = stampRecord(shift, {
+    deviceId: getDeviceId(),
+    now: isoNow,
+    incrementRev: true,
+    deletedAt: isoNow,
+  });
+
+  state.trashShifts = [
+    tombstoned,
+    ...state.trashShifts.filter((s) => s.id !== tombstoned.id),
+  ];
+
   if (state.user) {
-    deleteCloudShift(state.user.uid, shift.id).catch((err) => {
+    deleteCloudShift(state.user.uid, shift, { now: isoNow }).catch((err) => {
       showToast(translateFirebaseError(err));
     });
   } else {
-    localStore.saveShifts(state.shifts);
+    persistLocalShifts();
   }
 }
 
@@ -1065,18 +1252,19 @@ function removeShiftWithUndo(shiftId) {
   // Commit any previous pending delete first
   commitPendingUndoDelete();
 
-  // Optimistically remove from view
+  // Optimistically remove from active view
   state.shifts = state.shifts.filter((s) => s.id !== shiftId);
   if (!state.user) {
-    localStore.saveShifts(state.shifts);
+    persistLocalShifts();
   }
 
   const timerId = setTimeout(() => {
     commitPendingUndoDelete();
+    render();
   }, 5000);
 
   state.undoDelete = { shift: target, timerId };
-  showToast('המשמרת נמחקה', { duration: 5000, actionLabel: 'בטל', actionType: 'undo-delete' });
+  showToast('המשמרת הועברה לסל המחזור', { duration: 5000, actionLabel: 'בטל', actionType: 'undo-delete' });
   render();
 }
 
@@ -1089,11 +1277,133 @@ function undoLastDelete() {
   if (!state.shifts.some((s) => s.id === shift.id)) {
     state.shifts = [...state.shifts, shift];
     if (!state.user) {
-      localStore.saveShifts(state.shifts);
+      persistLocalShifts();
     }
   }
   showToast('המחיקה בוטלה והמשמרת שוחזרה');
   render();
+}
+
+async function restoreShiftFromTrash(shiftId) {
+  const target = state.trashShifts.find((s) => s.id === shiftId);
+  if (!target) return;
+  const restored = stampRecord(
+    { ...target, conflictOf: undefined },
+    { deviceId: getDeviceId(), incrementRev: true, deletedAt: null },
+  );
+  delete restored.conflictOf;
+
+  if (state.user) {
+    try {
+      const outcome = await raceWithOfflineGrace(upsertCloudShift(state.user.uid, restored, { incrementRev: false }));
+      if (outcome?.res) syncedShiftBaseline.set(outcome.res.id, outcome.res);
+      state.trashShifts = state.trashShifts.filter((s) => s.id !== shiftId);
+      state.shifts = [...state.shifts.filter((s) => s.id !== restored.id), restored];
+      showToast('המשמרת שוחזרה בהצלחה');
+      render();
+    } catch (err) {
+      showToast(translateFirebaseError(err));
+    }
+  } else {
+    state.trashShifts = state.trashShifts.filter((s) => s.id !== shiftId);
+    state.shifts = [...state.shifts.filter((s) => s.id !== restored.id), restored];
+    persistLocalShifts();
+    showToast('המשמרת שוחזרה בהצלחה');
+    render();
+  }
+}
+
+function confirmPurgeShiftFromTrash(shiftId) {
+  const target = state.trashShifts.find((s) => s.id === shiftId);
+  if (!target) return;
+  openConfirmModal({
+    title: 'מחיקת משמרת לצמיתות',
+    message: `האם למחוק לצמיתות את המשמרת מתאריך ${formatShortHebDate(target.date)}? פעולה זו אינה ניתנת לביטול.`,
+    confirmLabel: 'מחק לצמיתות',
+    tone: 'danger',
+    onConfirm: async () => {
+      if (state.user) {
+        try {
+          await raceWithOfflineGrace(purgeCloudShift(state.user.uid, shiftId));
+          syncedShiftBaseline.delete(shiftId);
+          state.trashShifts = state.trashShifts.filter((s) => s.id !== shiftId);
+          showToast('המשמרת נמחקה לצמיתות');
+          render();
+        } catch (err) {
+          showToast(translateFirebaseError(err));
+        }
+      } else {
+        state.trashShifts = state.trashShifts.filter((s) => s.id !== shiftId);
+        persistLocalShifts();
+        showToast('המשמרת נמחקה לצמיתות');
+        render();
+      }
+    },
+  });
+}
+
+async function restoreTemplateFromTrash(tplId) {
+  const target = state.trashTemplates.find((t) => t.id === tplId);
+  if (!target) return;
+  if (state.customTemplates.length >= 12) {
+    showToast('לא ניתן לשחזר — קיימות כבר 12 תבניות אישיות פעילות.');
+    return;
+  }
+  const restored = stampRecord(
+    { ...target, conflictOf: undefined },
+    { deviceId: getDeviceId(), incrementRev: true, deletedAt: null, maxConflictOfLen: 64 },
+  );
+  delete restored.conflictOf;
+
+  if (state.user) {
+    try {
+      const outcome = await raceWithOfflineGrace(
+        upsertCloudTemplate(state.user.uid, restored, { incrementRev: false }),
+      );
+      if (outcome?.res) syncedTemplateBaseline.set(outcome.res.id, outcome.res);
+      state.trashTemplates = state.trashTemplates.filter((t) => t.id !== tplId);
+      state.customTemplates = [...state.customTemplates.filter((t) => t.id !== restored.id), restored].slice(0, 12);
+      showToast(`התבנית "${restored.name}" שוחזרה`);
+      render();
+    } catch (err) {
+      showToast(translateFirebaseError(err));
+    }
+  } else {
+    state.trashTemplates = state.trashTemplates.filter((t) => t.id !== tplId);
+    state.customTemplates = [...state.customTemplates.filter((t) => t.id !== restored.id), restored].slice(0, 12);
+    persistLocalTemplates();
+    showToast(`התבנית "${restored.name}" שוחזרה`);
+    render();
+  }
+}
+
+function confirmPurgeTemplateFromTrash(tplId) {
+  const target = state.trashTemplates.find((t) => t.id === tplId);
+  if (!target) return;
+  openConfirmModal({
+    title: 'מחיקת תבנית לצמיתות',
+    message: `האם למחוק לצמיתות את התבנית "${target.name}"? פעולה זו אינה ניתנת לביטול.`,
+    confirmLabel: 'מחק לצמיתות',
+    tone: 'danger',
+    onConfirm: async () => {
+      if (state.user) {
+        try {
+          await raceWithOfflineGrace(purgeCloudTemplate(state.user.uid, tplId));
+          syncedTemplateBaseline.delete(tplId);
+          state.trashTemplates = state.trashTemplates.filter((t) => t.id !== tplId);
+          showToast('התבנית נמחקה לצמיתות');
+          render();
+        } catch (err) {
+          showToast(translateFirebaseError(err));
+        }
+      } else {
+        state.trashTemplates = state.trashTemplates.filter((t) => t.id !== tplId);
+        persistLocalTemplates();
+        showToast('התבנית נמחקה לצמיתות');
+        render();
+      }
+    },
+  });
 }
 
 async function loadSampleDataForCurrentMonth() {
@@ -1112,32 +1422,39 @@ async function loadSampleDataForCurrentMonth() {
     }
   } else {
     const existingIds = new Set(state.shifts.map((s) => s.id));
-    const added = samples.filter((s) => !existingIds.has(s.id));
+    const added = samples
+      .filter((s) => !existingIds.has(s.id))
+      .map((s) => stampRecord(s, { deviceId: getDeviceId(), incrementRev: true, deletedAt: null }));
     state.shifts = [...state.shifts, ...added];
-    localStore.saveShifts(state.shifts);
+    const addedIds = new Set(added.map((s) => s.id));
+    state.trashShifts = state.trashShifts.filter((s) => !addedIds.has(s.id));
+    persistLocalShifts();
     showToast('נטענו משמרות לדוגמה לחודש זה');
   }
   render();
 }
 
 async function executeRemoveSampleShifts() {
-  const sampleIds = state.shifts
-    .filter((s) => String(s.id || '').startsWith('sample-'))
-    .map((s) => s.id);
-  if (sampleIds.length === 0) return;
+  const sampleShifts = state.shifts.filter((s) => String(s.id || '').startsWith('sample-'));
+  if (sampleShifts.length === 0) return;
 
   if (state.user) {
     try {
-      await raceWithOfflineGrace(batchDeleteCloudShifts(state.user.uid, sampleIds), 4000);
-      showToast(`נמחקו ${sampleIds.length} משמרות דוגמה מהענן`);
+      await raceWithOfflineGrace(batchDeleteCloudShifts(state.user.uid, sampleShifts), 4000);
+      showToast(`הועברו ${sampleShifts.length} משמרות דוגמה לסל המחזור`);
     } catch (err) {
       showToast(translateFirebaseError(err));
     }
   } else {
-    const idSet = new Set(sampleIds);
+    const isoNow = new Date().toISOString();
+    const idSet = new Set(sampleShifts.map((s) => s.id));
+    const tombstoned = sampleShifts.map((s) =>
+      stampRecord(s, { deviceId: getDeviceId(), now: isoNow, incrementRev: true, deletedAt: isoNow }),
+    );
     state.shifts = state.shifts.filter((s) => !idSet.has(s.id));
-    localStore.saveShifts(state.shifts);
-    showToast(`נמחקו ${sampleIds.length} משמרות דוגמה`);
+    state.trashShifts = [...tombstoned, ...state.trashShifts.filter((s) => !idSet.has(s.id))];
+    persistLocalShifts();
+    showToast(`הועברו ${sampleShifts.length} משמרות דוגמה לסל המחזור`);
   }
   render();
 }
@@ -1192,10 +1509,17 @@ async function saveCustomTemplateFromData(tplData) {
 
   try {
     if (state.user) {
-      await raceWithOfflineGrace(upsertCloudTemplate(state.user.uid, cleanTpl));
+      const outcome = await raceWithOfflineGrace(upsertCloudTemplate(state.user.uid, cleanTpl));
+      if (outcome?.res) syncedTemplateBaseline.set(outcome.res.id, outcome.res);
     } else {
-      state.customTemplates = [...existing, cleanTpl];
-      localStore.saveTemplates(state.customTemplates);
+      const stamped = stampRecord(cleanTpl, {
+        deviceId: getDeviceId(),
+        incrementRev: true,
+        deletedAt: null,
+        maxConflictOfLen: 64,
+      });
+      state.customTemplates = [...existing, stamped];
+      persistLocalTemplates();
     }
     showToast(`התבנית "${cleanTpl.name}" נשמרה`);
     render();
@@ -1208,14 +1532,33 @@ async function saveCustomTemplateFromData(tplData) {
 
 async function deleteCustomTemplateById(tplId) {
   if (!tplId) return;
+  const target = state.customTemplates.find((t) => t.id === tplId);
+  if (!target) return;
+  const isoNow = new Date().toISOString();
   try {
     if (state.user) {
-      await raceWithOfflineGrace(deleteCloudTemplate(state.user.uid, tplId));
+      await raceWithOfflineGrace(deleteCloudTemplate(state.user.uid, target, { now: isoNow }));
     } else {
-      state.customTemplates = (state.customTemplates || []).filter((t) => t.id !== tplId);
-      localStore.saveTemplates(state.customTemplates);
+      const tombstoned = stampRecord(target, {
+        deviceId: getDeviceId(),
+        now: isoNow,
+        incrementRev: true,
+        deletedAt: isoNow,
+        maxConflictOfLen: 64,
+      });
+      state.customTemplates = state.customTemplates.filter((t) => t.id !== tplId);
+      state.trashTemplates = [
+        tombstoned,
+        ...state.trashTemplates.filter((t) => t.id !== tplId),
+      ];
+      persistLocalTemplates();
     }
-    showToast('התבנית האישית נמחקה');
+    showToast(`התבנית "${target.name}" הועברה לסל המחזור`, {
+      duration: 5000,
+      actionLabel: 'שחזר',
+      actionType: 'restore-last-template',
+    });
+    state.lastDeletedTemplateId = tplId;
     render();
   } catch (err) {
     showToast(translateFirebaseError(err));
@@ -1223,17 +1566,22 @@ async function deleteCustomTemplateById(tplId) {
 }
 
 /* ==========================================================================
-   JSON Full Backup & Restore
+   JSON Full Backup & Restore (Backup v4 with v1-v3 migration)
    ========================================================================== */
 
 function exportJsonBackup() {
-  const payload = buildBackupPayload({
+  const payload = buildBackupV4({
     settings: state.settings,
     shifts: state.shifts,
-    customTemplates: state.customTemplates,
+    templates: state.customTemplates,
+    trash: {
+      shifts: state.trashShifts,
+      templates: state.trashTemplates,
+    },
     payslipAudit: state.payslipAudit,
   });
   const auditCount = Object.keys(payload.payslipAudit).length;
+  const trashCount = payload.trash.shifts.length + payload.trash.templates.length;
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1241,8 +1589,11 @@ function exportJsonBackup() {
   a.download = `sachar-backup-${getLocalTodayYMD()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-  const auditNote = auditCount > 0 ? `, ${auditCount} בדיקות תלוש` : '';
-  showToast(`קובץ הגיבוי יוצא (${state.shifts.length} משמרות, ${state.customTemplates.length} תבניות${auditNote} והגדרות)`);
+  const parts = [`${payload.shifts.length} משמרות`, `${payload.templates.length} תבניות`];
+  if (trashCount > 0) parts.push(`${trashCount} בסל המחזור`);
+  if (auditCount > 0) parts.push(`${auditCount} בדיקות תלוש`);
+  parts.push('הגדרות');
+  showToast(`קובץ הגיבוי (v4) יוצא (${parts.join(', ')})`);
 }
 
 function handleJsonBackupFileSelected(file) {
@@ -1255,55 +1606,94 @@ function handleJsonBackupFileSelected(file) {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || ''));
-      const backup = parseBackupPayload(parsed, state.settings);
+      const backup = migrateBackup(parsed, state.settings);
       if (!backup) {
         showToast('קובץ הגיבוי אינו תקין — לא נמצא מערך משמרות.');
         return;
       }
       const {
-        settings: validSettings,
+        version: backupVersion,
+        settingsPatch: validSettings,
         shifts: validShifts,
-        customTemplates: validTemplates,
+        templates: validTemplates,
+        trash: backupTrash,
         payslipAudit: validAudit,
         auditMonthCount,
+        trashCount,
       } = backup;
 
+      const summaryParts = [`${validShifts.length} משמרות פעילות`];
+      if (validTemplates.length > 0) summaryParts.push(`${validTemplates.length} תבניות`);
+      if (trashCount > 0) summaryParts.push(`${trashCount} פריטים בסל המחזור`);
+      if (auditMonthCount > 0) summaryParts.push(`${auditMonthCount} בדיקות תלוש`);
+      if (validSettings) summaryParts.push('הגדרות מלאות');
+
       openConfirmModal({
-        title: 'שחזור מקובץ גיבוי',
-        message: `נמצאו ${validShifts.length} משמרות תקינות${validTemplates.length > 0 ? `, ${validTemplates.length} תבניות` : ''}${auditMonthCount > 0 ? `, ${auditMonthCount} בדיקות תלוש` : ''}${validSettings ? ' והגדרות מלאות' : ''}. השחזור יוסיף או יעדכן את הנתונים בחשבון שלך.`,
+        title: `שחזור מקובץ גיבוי (v${backupVersion})`,
+        message: `נמצאו ${summaryParts.join(', ')}. השחזור יעדכן את הנתונים; רשומות שאינן בגיבוי יועברו לסל המחזור (ללא מחיקה קבועה).`,
         confirmLabel: `שחזר ${validShifts.length} משמרות`,
         tone: 'primary',
         onConfirm: async () => {
+          const deviceId = getDeviceId();
+          const isoNow = new Date().toISOString();
+
           if (validSettings) {
             await persistSettings(validSettings);
           }
-          if (validShifts.length > 0) {
+
+          const currentAllShifts = [...state.shifts, ...state.trashShifts];
+          const targetAllShifts = [...validShifts, ...(backupTrash?.shifts || [])];
+          const shiftDiff = diffRecords(currentAllShifts, targetAllShifts, { deviceId, now: isoNow });
+          const allShiftWrites = [...shiftDiff.upserts, ...shiftDiff.tombstones];
+
+          if (allShiftWrites.length > 0) {
             if (state.user) {
-              await raceWithOfflineGrace(batchUpsertCloudShifts(state.user.uid, validShifts), 5000);
+              await raceWithOfflineGrace(
+                batchUpsertCloudShifts(state.user.uid, allShiftWrites, { incrementRev: false, now: isoNow }),
+                5000,
+              );
+              for (const rec of allShiftWrites) syncedShiftBaseline.set(rec.id, rec);
             } else {
-              const byId = new Map(state.shifts.map((s) => [s.id, s]));
-              for (const sh of validShifts) byId.set(sh.id, sh);
-              state.shifts = [...byId.values()];
-              localStore.saveShifts(state.shifts);
+              const byId = new Map(currentAllShifts.map((s) => [s.id, s]));
+              for (const rec of allShiftWrites) byId.set(rec.id, rec);
+              applyShiftMapToState(byId);
+              persistLocalShifts();
             }
           }
-          if (validTemplates.length > 0) {
+
+          const currentAllTemplates = [...state.customTemplates, ...state.trashTemplates];
+          const targetAllTemplates = [...validTemplates, ...(backupTrash?.templates || [])];
+          const tplDiff = diffRecords(currentAllTemplates, targetAllTemplates, { deviceId, now: isoNow });
+          const allTplWrites = [...tplDiff.upserts, ...tplDiff.tombstones];
+
+          if (allTplWrites.length > 0) {
             if (state.user) {
-              await raceWithOfflineGrace(batchUpsertCloudTemplates(state.user.uid, validTemplates), 4000);
+              await raceWithOfflineGrace(
+                batchUpsertCloudTemplates(state.user.uid, allTplWrites, { incrementRev: false, now: isoNow }),
+                4000,
+              );
+              for (const rec of allTplWrites) syncedTemplateBaseline.set(rec.id, rec);
             } else {
-              const byId = new Map((state.customTemplates || []).map((t) => [t.id, t]));
-              for (const tpl of validTemplates) byId.set(tpl.id, tpl);
-              state.customTemplates = [...byId.values()].slice(0, 12);
-              localStore.saveTemplates(state.customTemplates);
+              const byId = new Map(currentAllTemplates.map((t) => [t.id, t]));
+              for (const rec of allTplWrites) byId.set(rec.id, rec);
+              applyTemplateMapToState(byId);
+              persistLocalTemplates();
             }
           }
+
           if (auditMonthCount > 0) {
             for (const [mk, fields] of Object.entries(validAudit)) {
               state.payslipAudit[mk] = { ...(state.payslipAudit[mk] || {}), ...fields };
             }
             savePayslipAuditStore(state.payslipAudit);
           }
-          showToast(`שוחזרו ${validShifts.length} משמרות`);
+
+          const movedCount = shiftDiff.tombstones.length + tplDiff.tombstones.length;
+          showToast(
+            movedCount > 0
+              ? `שוחזרו ${validShifts.length} משמרות (${movedCount} הועברו לסל המחזור)`
+              : `שוחזרו ${validShifts.length} משמרות`,
+          );
           render();
         },
       });
@@ -1373,8 +1763,10 @@ function bindFirebaseAuth() {
         state.cloudCacheSettings = false;
         state.cloudCacheShifts = false;
         state.cloudCacheTemplates = false;
+        state.cacheFallbackNote = '';
         state.pendingLocalImport = null;
         hasCheckedLocalMigrationForUid = null;
+        resetCloudBaselines();
         loadLocalState();
         render();
         return;
@@ -1389,27 +1781,56 @@ function bindFirebaseAuth() {
       state.cloudCacheSettings = false;
       state.cloudCacheShifts = false;
       state.cloudCacheTemplates = false;
+      state.cacheFallbackNote = getFirestoreCacheStatus().fallbackNote || '';
+      resetCloudBaselines();
       state.shifts = [];
+      state.trashShifts = [];
       state.customTemplates = [];
+      state.trashTemplates = [];
       state.settings = { ...DEFAULT_SETTINGS };
       applyThemeAttributes();
-  syncStateToUrl();
+      syncStateToUrl();
+
+      const deviceId = getDeviceId();
 
       unsubCloud = subscribeCloudData(user.uid, {
+        onCacheStatus: (cacheStatus) => {
+          state.cacheFallbackNote = cacheStatus?.fallbackNote || '';
+          if (state.cacheFallbackNote) render();
+        },
         onSettings: (cloudSettings, meta) => {
           state.cloudError = '';
+          state.cloudLoadedSettings = true;
           state.cloudPendingSettings = Boolean(meta?.hasPendingWrites);
           state.cloudCacheSettings = Boolean(meta?.fromCache);
-          recomputeCloudSyncFlags();
 
-          const nextSettings = cloudSettings
-            ? { ...DEFAULT_SETTINGS, ...cloudSettings }
-            : { ...DEFAULT_SETTINGS };
-          state.settings = { ...nextSettings, ...pendingSettingsPatch };
+          const isLegacySettings = Boolean(cloudSettings && cloudSettings.schemaVersion !== SCHEMA_VERSION);
+          const migrated = cloudSettings ? migrateSettings(cloudSettings) : migrateSettings(DEFAULT_SETTINGS);
+          const dirtyKeys = Object.keys(pendingSettingsPatch);
+
+          const mergedRes = mergeRemoteSettings(state.settings, migrated, syncedSettingsBaseline, {
+            dirtyKeys,
+            deviceId,
+          });
+          if (mergedRes.conflict) notifyConflictThrottled();
+          if (mergedRes.settings) {
+            state.settings = { ...mergedRes.settings, ...pendingSettingsPatch };
+          }
+          if (!meta?.hasPendingWrites && migrated) {
+            syncedSettingsBaseline = migrated;
+            if (isLegacySettings && !migratedCloudDocKeys.has(`${user.uid}:settings`)) {
+              migratedCloudDocKeys.add(`${user.uid}:settings`);
+              savePreMigrationBackupOnce({
+                source: 'cloud-settings',
+                settings: cloudSettings,
+              });
+            }
+          }
+
+          recomputeCloudSyncFlags();
           applyThemeAttributes();
           syncStateToUrl();
 
-          // Avoid tearing down DOM focus/caret while the user is actively typing
           if (isUserTypingInLiveInput()) {
             updateSyncStatusDom();
           } else {
@@ -1418,27 +1839,123 @@ function bindFirebaseAuth() {
         },
         onShifts: (cloudShifts, meta) => {
           state.cloudError = '';
+          state.cloudLoadedShifts = true;
           state.cloudSynced = true;
           state.cloudPendingShifts = Boolean(meta?.hasPendingWrites);
           state.cloudCacheShifts = Boolean(meta?.fromCache);
-          recomputeCloudSyncFlags();
 
-          // If an undo-delete is currently pending locally, keep that shift hidden until resolved
-          if (state.undoDelete) {
-            const hiddenId = state.undoDelete.shift.id;
-            state.shifts = cloudShifts.filter((s) => s.id !== hiddenId);
-          } else {
-            state.shifts = cloudShifts;
+          const localShiftMap = new Map(
+            [...state.shifts, ...state.trashShifts].map((s) => [s.id, s]),
+          );
+          if (state.undoDelete?.shift?.id) {
+            localShiftMap.set(state.undoDelete.shift.id, state.undoDelete.shift);
           }
+
+          const nextShiftMap = new Map();
+          const legacyToStamp = [];
+          const conflictCopiesToSave = [];
+
+          for (const raw of cloudShifts) {
+            const migrated = migrateShift(raw, state.settings);
+            if (!migrated) continue;
+            if (
+              raw.schemaVersion !== SCHEMA_VERSION &&
+              !meta?.hasPendingWrites &&
+              !migratedCloudDocKeys.has(`${user.uid}:shift:${migrated.id}`)
+            ) {
+              legacyToStamp.push(migrated);
+            }
+
+            const localRec = localShiftMap.get(migrated.id) || null;
+            const baselineRec = syncedShiftBaseline.get(migrated.id) || null;
+            const isEditingInModal =
+              state.modal?.type === 'shift' &&
+              state.modal.dirty &&
+              state.modal.shift?.id === migrated.id;
+
+            let effectiveLocal = localRec;
+            if (isEditingInModal && localRec) {
+              effectiveLocal = {
+                ...localRec,
+                ...sanitizeShiftForStorage(state.modal.shift, state.settings),
+                rev: localRec.rev || 0,
+                updatedAt: new Date().toISOString(),
+                deviceId,
+              };
+            }
+
+            const merged = mergeRemoteRecord(effectiveLocal, migrated, baselineRec, {
+              deviceId,
+              maxIdLen: 128,
+            });
+            if (merged.conflict && merged.conflictCopy) {
+              notifyConflictThrottled();
+              conflictCopiesToSave.push(merged.conflictCopy);
+              nextShiftMap.set(merged.conflictCopy.id, merged.conflictCopy);
+            }
+            if (merged.winner) {
+              nextShiftMap.set(merged.winner.id, merged.winner);
+            }
+          }
+
+          // Preserve unsynced local-only records that haven't arrived from server yet
+          for (const [id, localRec] of localShiftMap.entries()) {
+            if (!nextShiftMap.has(id) && meta?.hasPendingWrites) {
+              nextShiftMap.set(id, localRec);
+            }
+          }
+
+          if (!meta?.hasPendingWrites) {
+            const nextBaseline = new Map();
+            for (const raw of cloudShifts) {
+              const migrated = migrateShift(raw, state.settings);
+              if (migrated) nextBaseline.set(migrated.id, migrated);
+            }
+            syncedShiftBaseline = nextBaseline;
+
+            // One-time batch write-back migration if legacy count <= 100
+            if (
+              !migratedCloudUids.has(`${user.uid}:shifts`) &&
+              legacyToStamp.length > 0 &&
+              legacyToStamp.length <= CLOUD_MIGRATION_BATCH_LIMIT
+            ) {
+              migratedCloudUids.add(`${user.uid}:shifts`);
+              savePreMigrationBackupOnce({
+                source: 'cloud-shifts',
+                settings: state.settings,
+                shifts: cloudShifts,
+                templates: [...state.customTemplates, ...state.trashTemplates],
+              });
+              for (const rec of legacyToStamp) {
+                migratedCloudDocKeys.add(`${user.uid}:shift:${rec.id}`);
+              }
+              batchUpsertCloudShifts(user.uid, legacyToStamp, { incrementRev: false }).catch(() => {});
+            }
+          }
+
+          if (conflictCopiesToSave.length > 0) {
+            batchUpsertCloudShifts(user.uid, conflictCopiesToSave, { incrementRev: false }).catch(() => {});
+            for (const copy of conflictCopiesToSave) {
+              syncedShiftBaseline.set(copy.id, copy);
+            }
+          }
+
+          applyShiftMapToState(nextShiftMap);
+          recomputeCloudSyncFlags();
 
           // Check once per signed-in session for unsynced local shifts to offer explicit import
           if (hasCheckedLocalMigrationForUid !== user.uid && !state.localImportDismissed) {
             hasCheckedLocalMigrationForUid = user.uid;
             if (localStore.hasSavedLocalData()) {
               const localShifts = localStore.loadShifts();
-              const cloudIds = new Set(cloudShifts.map((s) => s.id));
+              const cloudIds = new Set([...nextShiftMap.keys()]);
               const unsynced = localShifts.filter(
-                (sh) => sh && sh.id && !String(sh.id).startsWith('sample-') && !cloudIds.has(sh.id),
+                (sh) =>
+                  sh &&
+                  sh.id &&
+                  !sh.deletedAt &&
+                  !String(sh.id).startsWith('sample-') &&
+                  !cloudIds.has(sh.id),
               );
               if (unsynced.length > 0) {
                 state.pendingLocalImport = unsynced;
@@ -1452,10 +1969,79 @@ function bindFirebaseAuth() {
           }
         },
         onTemplates: (cloudTemplates, meta) => {
+          state.cloudLoadedTemplates = true;
           state.cloudPendingTemplates = Boolean(meta?.hasPendingWrites);
           state.cloudCacheTemplates = Boolean(meta?.fromCache);
+
+          const localTplMap = new Map(
+            [...state.customTemplates, ...state.trashTemplates].map((t) => [t.id, t]),
+          );
+          const nextTplMap = new Map();
+          const legacyToStamp = [];
+          const conflictCopiesToSave = [];
+
+          for (const raw of cloudTemplates) {
+            const migrated = migrateTemplate(raw);
+            if (!migrated) continue;
+            if (
+              raw.schemaVersion !== SCHEMA_VERSION &&
+              !meta?.hasPendingWrites &&
+              !migratedCloudDocKeys.has(`${user.uid}:tpl:${migrated.id}`)
+            ) {
+              legacyToStamp.push(migrated);
+            }
+            const merged = mergeRemoteRecord(
+              localTplMap.get(migrated.id) || null,
+              migrated,
+              syncedTemplateBaseline.get(migrated.id) || null,
+              { deviceId, maxIdLen: 64 },
+            );
+            if (merged.conflict && merged.conflictCopy) {
+              notifyConflictThrottled();
+              conflictCopiesToSave.push(merged.conflictCopy);
+              nextTplMap.set(merged.conflictCopy.id, merged.conflictCopy);
+            }
+            if (merged.winner) {
+              nextTplMap.set(merged.winner.id, merged.winner);
+            }
+          }
+
+          if (!meta?.hasPendingWrites) {
+            const nextBaseline = new Map();
+            for (const raw of cloudTemplates) {
+              const migrated = migrateTemplate(raw);
+              if (migrated) nextBaseline.set(migrated.id, migrated);
+            }
+            syncedTemplateBaseline = nextBaseline;
+
+            if (
+              !migratedCloudUids.has(`${user.uid}:templates`) &&
+              legacyToStamp.length > 0 &&
+              legacyToStamp.length <= CLOUD_MIGRATION_BATCH_LIMIT
+            ) {
+              migratedCloudUids.add(`${user.uid}:templates`);
+              savePreMigrationBackupOnce({
+                source: 'cloud-templates',
+                settings: state.settings,
+                shifts: [...state.shifts, ...state.trashShifts],
+                templates: cloudTemplates,
+              });
+              for (const rec of legacyToStamp) {
+                migratedCloudDocKeys.add(`${user.uid}:tpl:${rec.id}`);
+              }
+              batchUpsertCloudTemplates(user.uid, legacyToStamp, { incrementRev: false }).catch(() => {});
+            }
+          }
+
+          if (conflictCopiesToSave.length > 0) {
+            batchUpsertCloudTemplates(user.uid, conflictCopiesToSave, { incrementRev: false }).catch(() => {});
+            for (const copy of conflictCopiesToSave) {
+              syncedTemplateBaseline.set(copy.id, copy);
+            }
+          }
+
+          applyTemplateMapToState(nextTplMap);
           recomputeCloudSyncFlags();
-          state.customTemplates = sanitizeCustomTemplates(cloudTemplates);
           if (isUserTypingInLiveInput()) {
             updateSyncStatusDom();
           } else {
@@ -1465,6 +2051,7 @@ function bindFirebaseAuth() {
         onError: (err) => {
           const msg = translateFirebaseError(err);
           state.cloudError = msg;
+          recomputeCloudSyncFlags();
           showToast(msg);
           render();
         },
@@ -1482,9 +2069,46 @@ function bindFirebaseAuth() {
 }
 
 function loadLocalState() {
-  state.settings = localStore.loadSettings();
-  state.shifts = localStore.loadShifts();
-  state.customTemplates = sanitizeCustomTemplates(localStore.loadTemplates());
+  const rawSettings = localStore.loadSettings();
+  const rawShifts = localStore.loadShifts();
+  const rawTemplates = localStore.loadTemplates();
+
+  const needsMigration =
+    rawSettings?.schemaVersion !== SCHEMA_VERSION ||
+    rawShifts.some((sh) => sh && sh.schemaVersion !== SCHEMA_VERSION) ||
+    rawTemplates.some((t) => t && t.schemaVersion !== SCHEMA_VERSION);
+
+  if (needsMigration && (rawShifts.length > 0 || rawTemplates.length > 0 || rawSettings)) {
+    savePreMigrationBackupOnce({
+      source: 'local',
+      settings: rawSettings,
+      shifts: rawShifts,
+      templates: rawTemplates,
+    });
+  }
+
+  const migratedSettings = migrateSettings(rawSettings) || migrateSettings(DEFAULT_SETTINGS);
+  const migratedShifts = rawShifts.map((sh) => migrateShift(sh, migratedSettings)).filter(Boolean);
+  const migratedTemplates = rawTemplates.map((t) => migrateTemplate(t)).filter(Boolean);
+
+  state.settings = migratedSettings;
+  const shiftParts = splitTrash(migratedShifts);
+  state.shifts = shiftParts.active;
+  state.trashShifts = shiftParts.trash.sort((a, b) =>
+    String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')),
+  );
+  const tplParts = splitTrash(migratedTemplates);
+  state.customTemplates = tplParts.active.slice(0, 12);
+  state.trashTemplates = tplParts.trash.sort((a, b) =>
+    String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')),
+  );
+
+  if (needsMigration) {
+    localStore.saveSettings(state.settings);
+    persistLocalShifts();
+    persistLocalTemplates();
+  }
+
   applyThemeAttributes();
   syncStateToUrl();
 }
@@ -1958,6 +2582,17 @@ function renderSystemStatusBanners() {
         <div>
           <strong>מצב לא מקוון</strong>
           <span>האפליקציה ממשיכה לעבוד במלואה. כל שינוי נשמר אוטומטית ויסונכרן לענן ברגע שהחיבור יחזור.</span>
+        </div>
+      </div>
+    `);
+  }
+  if (state.cacheFallbackNote) {
+    banners.push(`
+      <div class="insight-banner warning" role="status">
+        <span class="icon">${ICONS.warning}</span>
+        <div>
+          <strong>מטמון מקומי מוגבל</strong>
+          <span>${escapeHtml(state.cacheFallbackNote)}</span>
         </div>
       </div>
     `);
@@ -2810,6 +3445,73 @@ function isAccordionOpen(id, defaultOpen = false) {
   return defaultOpen;
 }
 
+function renderTrashAccordion() {
+  const trashShifts = Array.isArray(state.trashShifts) ? state.trashShifts : [];
+  const trashTemplates = Array.isArray(state.trashTemplates) ? state.trashTemplates : [];
+  const totalTrash = trashShifts.length + trashTemplates.length;
+  const formatTrashDate = (iso) => {
+    const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return '';
+    return `${Number(m[3])}.${Number(m[2])}.${m[1]}`;
+  };
+
+  return `
+        <details class="m3-accordion" data-accordion-id="set-trash" ${isAccordionOpen('set-trash') ? 'open' : ''}>
+          <summary>סל מחזור${totalTrash > 0 ? ` (${totalTrash})` : ''}</summary>
+          <div class="m3-accordion-body">
+            ${
+              totalTrash === 0
+                ? `<div class="trash-empty-state">סל המחזור ריק — משמרות ותבניות שנמחקו יופיעו כאן לשחזור.</div>`
+                : `<div class="trash-list">
+                    ${trashShifts
+                      .map((sh) => {
+                        const et = sh.entryType || 'work';
+                        const label =
+                          et === 'work'
+                            ? `משמרת ${formatShortHebDate(sh.date)} (${sh.startTime}–${sh.endTime})`
+                            : `${ENTRY_TYPE_MAP[et]?.shortLabel || et} ${formatShortHebDate(sh.date)}`;
+                        const metaParts = [];
+                        const delDate = formatTrashDate(sh.deletedAt);
+                        if (delDate) metaParts.push(`נמחק ב-${delDate}`);
+                        if (sh.conflictOf) metaParts.push('עותק התנגשות');
+                        return `
+                          <div class="trash-item" data-trash-shift-id="${escapeHtml(sh.id)}">
+                            <div class="trash-item-info">
+                              <div class="trash-item-title">${escapeHtml(label)}</div>
+                              ${metaParts.length > 0 ? `<div class="trash-item-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+                            </div>
+                            <div class="trash-item-actions">
+                              <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="restore-trash-shift" data-id="${escapeHtml(sh.id)}">שחזר</button>
+                              <button type="button" class="m3-btn m3-btn-danger m3-btn-sm" data-action="purge-trash-shift" data-id="${escapeHtml(sh.id)}">מחק לצמיתות</button>
+                            </div>
+                          </div>`;
+                      })
+                      .join('')}
+                    ${trashTemplates
+                      .map((tpl) => {
+                        const metaParts = [];
+                        const delDate = formatTrashDate(tpl.deletedAt);
+                        if (delDate) metaParts.push(`נמחק ב-${delDate}`);
+                        if (tpl.conflictOf) metaParts.push('עותק התנגשות');
+                        return `
+                          <div class="trash-item" data-trash-template-id="${escapeHtml(tpl.id)}">
+                            <div class="trash-item-info">
+                              <div class="trash-item-title">תבנית: ${escapeHtml(tpl.name)} (${escapeHtml(tpl.startTime)}–${escapeHtml(tpl.endTime)})</div>
+                              ${metaParts.length > 0 ? `<div class="trash-item-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
+                            </div>
+                            <div class="trash-item-actions">
+                              <button type="button" class="m3-btn m3-btn-tonal m3-btn-sm" data-action="restore-trash-template" data-id="${escapeHtml(tpl.id)}">שחזר</button>
+                              <button type="button" class="m3-btn m3-btn-danger m3-btn-sm" data-action="purge-trash-template" data-id="${escapeHtml(tpl.id)}">מחק לצמיתות</button>
+                            </div>
+                          </div>`;
+                      })
+                      .join('')}
+                  </div>`
+            }
+          </div>
+        </details>`;
+}
+
 function renderSettingsView() {
   const s = normalizeSettings(state.settings);
   const isSecurity = s.employmentSector === 'security';
@@ -3302,6 +4004,7 @@ function renderSettingsView() {
             }
           </div>
         </details>
+        ${renderTrashAccordion()}
       </section>
     </div>
   `;
@@ -3810,6 +4513,14 @@ function renderAuthModal(mode, rerenderClass) {
               <div class="auth-chip-status" style="margin-top:4px"><span class="status-dot ${getCloudSyncStatusDisplay().dotClass}"></span>${getCloudSyncStatusDisplay().text}</div>
             </div>
           </div>
+          ${
+            state.cacheFallbackNote
+              ? `<div class="insight-banner warning" style="margin-bottom:12px" role="status">
+                   <span class="icon">${ICONS.warning}</span>
+                   <span>${escapeHtml(state.cacheFallbackNote)}</span>
+                 </div>`
+              : ''
+          }
 
           <p class="modal-body-text">כל המשמרות והגדרות השכר שלך נשמרות אוטומטית בענן ומאובטחות לחשבונך בלבד.</p>
 
@@ -4381,6 +5092,7 @@ document.addEventListener('click', async (e) => {
 
     case 'shift-entry-type':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         const et = target.dataset.val;
         state.modal.shift.entryType = et;
         if (et !== 'work' && !(Number(state.modal.shift.paidHours) > 0)) {
@@ -4392,6 +5104,7 @@ document.addEventListener('click', async (e) => {
 
     case 'apply-template':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         state.modal.shift.entryType = 'work';
         state.modal.shift.startTime = target.dataset.start;
         state.modal.shift.endTime = target.dataset.end;
@@ -4407,6 +5120,7 @@ document.addEventListener('click', async (e) => {
       if (state.modal?.type === 'shift') {
         const tpl = (state.customTemplates || []).find((t) => t.id === target.dataset.id);
         if (tpl) {
+          state.modal.dirty = true;
           state.modal.shift.entryType = tpl.entryType || 'work';
           state.modal.shift.startTime = tpl.startTime;
           state.modal.shift.endTime = tpl.endTime;
@@ -4445,8 +5159,33 @@ document.addEventListener('click', async (e) => {
       await deleteCustomTemplateById(target.dataset.id);
       break;
 
+    case 'restore-last-template':
+      if (state.lastDeletedTemplateId) {
+        const id = state.lastDeletedTemplateId;
+        state.lastDeletedTemplateId = null;
+        await restoreTemplateFromTrash(id);
+      }
+      break;
+
+    case 'restore-trash-shift':
+      await restoreShiftFromTrash(target.dataset.id);
+      break;
+
+    case 'purge-trash-shift':
+      confirmPurgeShiftFromTrash(target.dataset.id);
+      break;
+
+    case 'restore-trash-template':
+      await restoreTemplateFromTrash(target.dataset.id);
+      break;
+
+    case 'purge-trash-template':
+      confirmPurgeTemplateFromTrash(target.dataset.id);
+      break;
+
     case 'shift-break-paid':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         state.modal.showAdvanced = true;
         state.modal.shift.breakPaid = target.dataset.val === 'true';
         render();
@@ -4455,6 +5194,7 @@ document.addEventListener('click', async (e) => {
 
     case 'shift-day-type':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         state.modal.showAdvanced = true;
         state.modal.shift.dayType = target.dataset.val;
         render();
@@ -4463,6 +5203,7 @@ document.addEventListener('click', async (e) => {
 
     case 'shift-preferred-eligible':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         state.modal.showAdvanced = true;
         state.modal.shift.preferredWorkEligible = target.dataset.val !== 'false';
         render();
@@ -4471,6 +5212,7 @@ document.addEventListener('click', async (e) => {
 
     case 'shift-company-shuttle':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         state.modal.showAdvanced = true;
         const v = target.dataset.val;
         state.modal.shift.usedCompanyShuttle = v === 'true' ? true : v === 'false' ? false : null;
@@ -4481,6 +5223,7 @@ document.addEventListener('click', async (e) => {
     case 'shift-rate-mode':
       if (state.modal?.type === 'shift') {
         const isCustom = target.dataset.val === 'custom';
+        state.modal.dirty = true;
         state.modal.showAdvanced = true;
         state.modal.shift.useCustomRate = isCustom;
         if (!isCustom) {
@@ -4496,6 +5239,7 @@ document.addEventListener('click', async (e) => {
 
     case 'apply-custom-rate':
       if (state.modal?.type === 'shift') {
+        state.modal.dirty = true;
         state.modal.showAdvanced = true;
         state.modal.shift.useCustomRate = true;
         state.modal.shift.customHourlyRate = Number(target.dataset.rate);
@@ -4840,6 +5584,7 @@ document.addEventListener('input', (e) => {
   // Shift modal fields
   const shiftField = el.dataset?.shiftField;
   if (shiftField && state.modal?.type === 'shift') {
+    state.modal.dirty = true;
     state.modal.shift[shiftField] =
       shiftField === 'breakMinutes' || shiftField === 'paidHours'
         ? el.value === ''
