@@ -1,5 +1,5 @@
 /* Sachar+ Offline-First PWA Service Worker (GitHub Pages subpath-safe) */
-const CACHE_NAME = 'sachar-pwa-v2';
+const CACHE_NAME = 'sachar-pwa-v3';
 const APP_SHELL = [
   './',
   './index.html',
