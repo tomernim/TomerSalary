@@ -12,6 +12,7 @@ import {
   SECURITY_ROLES,
   SECURITY_SECTOR_LAW_2026,
   SECURITY_SECTOR_PRESET,
+  buildBackupPayload,
   calculatePayroll,
   clampSettingsPatch,
   formatCurrencyILS,
@@ -23,9 +24,11 @@ import {
   getSecurityHavraaDays,
   getSecurityMinimumWage,
   normalizeSettings,
+  parseBackupPayload,
   parseDateYMD,
   previewSingleShift,
   sanitizeCustomTemplates,
+  sanitizePayslipAudit,
   sanitizeShiftForStorage,
   summarizePayrollSubset,
 } from './lib/israeliLaborLaw.js';
@@ -131,7 +134,7 @@ function loadPayslipAuditStore() {
     const raw = localStorage.getItem(AUDIT_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    return sanitizePayslipAudit(parsed);
   } catch {
     return {};
   }
@@ -176,6 +179,14 @@ const state = {
   authLoading: false,
   cloudSynced: false,
   cloudFromCache: false,
+  cloudHasPendingWrites: false,
+  cloudPendingSettings: false,
+  cloudPendingShifts: false,
+  cloudPendingTemplates: false,
+  cloudCacheSettings: false,
+  cloudCacheShifts: false,
+  cloudCacheTemplates: false,
+  settingsSaveState: 'idle', // 'idle' | 'saving' | 'saved' | 'error'
   cloudError: '',
   pendingLocalImport: null, // array of unsynced local shifts when logged into cloud
   localImportDismissed: false,
@@ -202,6 +213,9 @@ let toastTimer = null;
 let clockInterval = null;
 let pendingSettingsPatch = {};
 let settingsDebounceTimer = null;
+let settingsSavedFadeTimer = null;
+let pendingSwWorker = null;
+let swRefreshing = false;
 let hasCheckedLocalMigrationForUid = null;
 
 // Lazy-loaded tab view modules (downloaded only when opened)
@@ -429,15 +443,25 @@ function announceLive(message) {
 }
 
 function showToast(message, options = {}) {
-  const { duration = 3600, actionLabel = '', actionType = '' } = options;
-  state.toast = { message, actionLabel, actionType };
+  const {
+    duration = 3600,
+    actionLabel = '',
+    actionType = '',
+    icon = '',
+    actionIcon = '',
+    dismissible = false,
+  } = options;
+  state.toast = { message, actionLabel, actionType, icon, actionIcon, dismissible };
   clearTimeout(toastTimer);
+  toastTimer = null;
   renderToastOnly();
   announceLive(message);
-  toastTimer = setTimeout(() => {
-    state.toast = null;
-    renderToastOnly();
-  }, duration);
+  if (duration > 0) {
+    toastTimer = setTimeout(() => {
+      state.toast = null;
+      renderToastOnly();
+    }, duration);
+  }
 }
 
 function renderToastOnly() {
@@ -446,14 +470,23 @@ function renderToastOnly() {
     if (existing) existing.remove();
     return;
   }
+  const leadingIcon = state.toast.icon || ICONS.check;
+  const actionIcon = state.toast.actionIcon || ICONS.undo;
   const html = `
-    <span class="icon">${ICONS.check}</span>
+    <span class="icon">${leadingIcon}</span>
     <span class="snackbar-msg">${escapeHtml(state.toast.message)}</span>
     ${
       state.toast.actionLabel && state.toast.actionType
         ? `<button type="button" class="snackbar-action" data-action="${escapeHtml(state.toast.actionType)}">
-             <span class="icon" style="width:16px;height:16px">${ICONS.undo}</span>
+             <span class="icon" style="width:16px;height:16px">${actionIcon}</span>
              <span>${escapeHtml(state.toast.actionLabel)}</span>
+           </button>`
+        : ''
+    }
+    ${
+      state.toast.dismissible
+        ? `<button type="button" class="snackbar-dismiss" data-action="dismiss-toast" aria-label="סגור הודעה">
+             <span class="icon" style="width:18px;height:18px">${ICONS.close}</span>
            </button>`
         : ''
     }
@@ -639,6 +672,97 @@ function parseFirebaseConfigInput(rawText) {
    Persistence Operations (Debounced Settings, Offline-Safe Shifts, Undo Delete)
    ========================================================================== */
 
+function getAutosaveLabel(saveState) {
+  if (saveState === 'saving') return 'שומר...';
+  if (saveState === 'saved') return 'נשמר';
+  if (saveState === 'error') return 'שגיאת שמירה';
+  return '';
+}
+
+function setSettingsSaveState(nextState) {
+  state.settingsSaveState = nextState;
+  clearTimeout(settingsSavedFadeTimer);
+  settingsSavedFadeTimer = null;
+
+  const el = document.getElementById('settings-autosave-indicator');
+  if (el) {
+    el.dataset.state = nextState;
+    el.textContent = getAutosaveLabel(nextState);
+  }
+
+  if (nextState === 'saved') {
+    settingsSavedFadeTimer = setTimeout(() => {
+      if (state.settingsSaveState === 'saved') {
+        setSettingsSaveState('idle');
+      }
+    }, 2400);
+  }
+}
+
+function recomputeCloudSyncFlags() {
+  state.cloudHasPendingWrites = Boolean(
+    state.cloudPendingSettings ||
+      state.cloudPendingShifts ||
+      state.cloudPendingTemplates ||
+      (state.user && Object.keys(pendingSettingsPatch).length > 0),
+  );
+  state.cloudFromCache = Boolean(
+    state.cloudCacheSettings || state.cloudCacheShifts || state.cloudCacheTemplates,
+  );
+}
+
+function getCloudSyncStatusDisplay() {
+  if (state.isOffline) {
+    return {
+      text: state.cloudHasPendingWrites ? 'לא מקוון · ממתין להעלאה' : 'לא מקוון (שמור מקומית)',
+      dotClass: 'local',
+    };
+  }
+  if (state.cloudError) {
+    return { text: 'שגיאת סנכרון', dotClass: 'error' };
+  }
+  if (state.cloudHasPendingWrites) {
+    return { text: 'ממתין להעלאה...', dotClass: 'pending' };
+  }
+  if (state.cloudSynced && state.cloudFromCache) {
+    return { text: 'מטמון מקומי (ממתין לשרת)', dotClass: 'cached' };
+  }
+  if (state.cloudSynced) {
+    return { text: 'מסונכרן לענן', dotClass: 'online' };
+  }
+  return { text: 'מסנכרן...', dotClass: 'pending' };
+}
+
+function updateSyncStatusDom() {
+  if (!state.user) return;
+  const { text, dotClass } = getCloudSyncStatusDisplay();
+  const textEl = document.getElementById('auth-chip-status-text');
+  const dotEl = document.getElementById('auth-chip-status-dot');
+  if (textEl) textEl.textContent = text;
+  if (dotEl) dotEl.className = `status-dot ${dotClass}`;
+}
+
+function isUserTypingInLiveInput() {
+  const active = document.activeElement;
+  return Boolean(
+    active &&
+      (active.dataset?.settingInput || active.dataset?.auditInput) &&
+      active.closest('.main-content'),
+  );
+}
+
+function requestPersistentStorage() {
+  if (typeof navigator === 'undefined' || !navigator.storage || typeof navigator.storage.persist !== 'function') {
+    return;
+  }
+  Promise.resolve()
+    .then(() => (typeof navigator.storage.persisted === 'function' ? navigator.storage.persisted() : false))
+    .then((alreadyPersisted) => (alreadyPersisted ? true : navigator.storage.persist()))
+    .catch(() => {
+      // Storage persistence is best-effort and optional across browsers
+    });
+}
+
 function flushPendingSettingsWrite() {
   clearTimeout(settingsDebounceTimer);
   settingsDebounceTimer = null;
@@ -646,14 +770,28 @@ function flushPendingSettingsWrite() {
   if (patchKeys.length === 0) return;
   const patch = clampSettingsPatch(pendingSettingsPatch);
   pendingSettingsPatch = {};
+  recomputeCloudSyncFlags();
+  updateSyncStatusDom();
 
   if (state.user) {
-    saveCloudSettings(state.user.uid, patch).catch((err) => {
-      showToast(translateFirebaseError(err));
-    });
+    raceWithOfflineGrace(saveCloudSettings(state.user.uid, patch))
+      .then(() => {
+        if (Object.keys(pendingSettingsPatch).length === 0) {
+          setSettingsSaveState('saved');
+        }
+      })
+      .catch((err) => {
+        setSettingsSaveState('error');
+        showToast(translateFirebaseError(err));
+      });
   } else {
     const ok = localStore.saveSettings(state.settings);
-    if (!ok) showToast('אזהרה: לא ניתן לשמור הגדרות בזיכרון המקומי של הדפדפן.');
+    if (ok) {
+      setSettingsSaveState('saved');
+    } else {
+      setSettingsSaveState('error');
+      showToast('אזהרה: לא ניתן לשמור הגדרות בזיכרון המקומי של הדפדפן.');
+    }
   }
 }
 
@@ -663,13 +801,13 @@ function queueSettingInputChange(key, value) {
   applyThemeAttributes();
   syncStateToUrl();
 
-  if (state.user) {
-    pendingSettingsPatch = { ...pendingSettingsPatch, ...clampedPatch };
-    clearTimeout(settingsDebounceTimer);
-    settingsDebounceTimer = setTimeout(flushPendingSettingsWrite, 500);
-  } else {
-    localStore.saveSettings(state.settings);
-  }
+  pendingSettingsPatch = { ...pendingSettingsPatch, ...clampedPatch };
+  recomputeCloudSyncFlags();
+  updateSyncStatusDom();
+  setSettingsSaveState('saving');
+
+  clearTimeout(settingsDebounceTimer);
+  settingsDebounceTimer = setTimeout(flushPendingSettingsWrite, state.user ? 500 : 350);
 }
 
 async function persistSettings(patch) {
@@ -1089,14 +1227,13 @@ async function deleteCustomTemplateById(tplId) {
    ========================================================================== */
 
 function exportJsonBackup() {
-  const payload = {
-    app: 'TomerSalary',
-    version: 2,
-    exportedAt: new Date().toISOString(),
-    settings: normalizeSettings(state.settings),
+  const payload = buildBackupPayload({
+    settings: state.settings,
     shifts: state.shifts,
     customTemplates: state.customTemplates,
-  };
+    payslipAudit: state.payslipAudit,
+  });
+  const auditCount = Object.keys(payload.payslipAudit).length;
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1104,7 +1241,8 @@ function exportJsonBackup() {
   a.download = `sachar-backup-${getLocalTodayYMD()}.json`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-  showToast(`קובץ הגיבוי יוצא (${state.shifts.length} משמרות, ${state.customTemplates.length} תבניות והגדרות)`);
+  const auditNote = auditCount > 0 ? `, ${auditCount} בדיקות תלוש` : '';
+  showToast(`קובץ הגיבוי יוצא (${state.shifts.length} משמרות, ${state.customTemplates.length} תבניות${auditNote} והגדרות)`);
 }
 
 function handleJsonBackupFileSelected(file) {
@@ -1117,25 +1255,22 @@ function handleJsonBackupFileSelected(file) {
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || ''));
-      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.shifts)) {
+      const backup = parseBackupPayload(parsed, state.settings);
+      if (!backup) {
         showToast('קובץ הגיבוי אינו תקין — לא נמצא מערך משמרות.');
         return;
       }
-      const validSettings =
-        parsed.settings && typeof parsed.settings === 'object' ? clampSettingsPatch(parsed.settings) : null;
-      const validShifts = parsed.shifts
-        .map((sh) => sanitizeShiftForStorage(sh, validSettings || state.settings))
-        .filter(Boolean);
-      const rawTemplates = Array.isArray(parsed.customTemplates)
-        ? parsed.customTemplates
-        : Array.isArray(parsed.settings?.customTemplates)
-          ? parsed.settings.customTemplates
-          : [];
-      const validTemplates = sanitizeCustomTemplates(rawTemplates);
+      const {
+        settings: validSettings,
+        shifts: validShifts,
+        customTemplates: validTemplates,
+        payslipAudit: validAudit,
+        auditMonthCount,
+      } = backup;
 
       openConfirmModal({
         title: 'שחזור מקובץ גיבוי',
-        message: `נמצאו ${validShifts.length} משמרות תקינות${validTemplates.length > 0 ? `, ${validTemplates.length} תבניות` : ''}${validSettings ? ' והגדרות מלאות' : ''}. השחזור יוסיף או יעדכן את הנתונים בחשבון שלך.`,
+        message: `נמצאו ${validShifts.length} משמרות תקינות${validTemplates.length > 0 ? `, ${validTemplates.length} תבניות` : ''}${auditMonthCount > 0 ? `, ${auditMonthCount} בדיקות תלוש` : ''}${validSettings ? ' והגדרות מלאות' : ''}. השחזור יוסיף או יעדכן את הנתונים בחשבון שלך.`,
         confirmLabel: `שחזר ${validShifts.length} משמרות`,
         tone: 'primary',
         onConfirm: async () => {
@@ -1161,6 +1296,12 @@ function handleJsonBackupFileSelected(file) {
               state.customTemplates = [...byId.values()].slice(0, 12);
               localStore.saveTemplates(state.customTemplates);
             }
+          }
+          if (auditMonthCount > 0) {
+            for (const [mk, fields] of Object.entries(validAudit)) {
+              state.payslipAudit[mk] = { ...(state.payslipAudit[mk] || {}), ...fields };
+            }
+            savePayslipAuditStore(state.payslipAudit);
           }
           showToast(`שוחזרו ${validShifts.length} משמרות`);
           render();
@@ -1196,6 +1337,14 @@ function bindFirebaseAuth() {
     state.user = null;
     state.authLoading = false;
     state.cloudSynced = false;
+    state.cloudFromCache = false;
+    state.cloudHasPendingWrites = false;
+    state.cloudPendingSettings = false;
+    state.cloudPendingShifts = false;
+    state.cloudPendingTemplates = false;
+    state.cloudCacheSettings = false;
+    state.cloudCacheShifts = false;
+    state.cloudCacheTemplates = false;
     loadLocalState();
     render();
     return;
@@ -1217,6 +1366,13 @@ function bindFirebaseAuth() {
       if (!user) {
         state.cloudSynced = false;
         state.cloudFromCache = false;
+        state.cloudHasPendingWrites = false;
+        state.cloudPendingSettings = false;
+        state.cloudPendingShifts = false;
+        state.cloudPendingTemplates = false;
+        state.cloudCacheSettings = false;
+        state.cloudCacheShifts = false;
+        state.cloudCacheTemplates = false;
         state.pendingLocalImport = null;
         hasCheckedLocalMigrationForUid = null;
         loadLocalState();
@@ -1225,6 +1381,14 @@ function bindFirebaseAuth() {
       }
 
       state.cloudSynced = false;
+      state.cloudFromCache = false;
+      state.cloudHasPendingWrites = false;
+      state.cloudPendingSettings = false;
+      state.cloudPendingShifts = false;
+      state.cloudPendingTemplates = false;
+      state.cloudCacheSettings = false;
+      state.cloudCacheShifts = false;
+      state.cloudCacheTemplates = false;
       state.shifts = [];
       state.customTemplates = [];
       state.settings = { ...DEFAULT_SETTINGS };
@@ -1234,28 +1398,30 @@ function bindFirebaseAuth() {
       unsubCloud = subscribeCloudData(user.uid, {
         onSettings: (cloudSettings, meta) => {
           state.cloudError = '';
+          state.cloudPendingSettings = Boolean(meta?.hasPendingWrites);
+          state.cloudCacheSettings = Boolean(meta?.fromCache);
+          recomputeCloudSyncFlags();
+
           const nextSettings = cloudSettings
             ? { ...DEFAULT_SETTINGS, ...cloudSettings }
             : { ...DEFAULT_SETTINGS };
-          state.settings = nextSettings;
+          state.settings = { ...nextSettings, ...pendingSettingsPatch };
           applyThemeAttributes();
-  syncStateToUrl();
+          syncStateToUrl();
 
-          // Avoid tearing down DOM focus while the user is actively typing in a setting input
-          const active = document.activeElement;
-          const isEditingSetting =
-            Boolean(meta?.hasPendingWrites) &&
-            active &&
-            active.dataset?.settingInput &&
-            active.closest('.main-content');
-          if (!isEditingSetting) {
+          // Avoid tearing down DOM focus/caret while the user is actively typing
+          if (isUserTypingInLiveInput()) {
+            updateSyncStatusDom();
+          } else {
             render();
           }
         },
         onShifts: (cloudShifts, meta) => {
           state.cloudError = '';
           state.cloudSynced = true;
-          state.cloudFromCache = Boolean(meta?.fromCache);
+          state.cloudPendingShifts = Boolean(meta?.hasPendingWrites);
+          state.cloudCacheShifts = Boolean(meta?.fromCache);
+          recomputeCloudSyncFlags();
 
           // If an undo-delete is currently pending locally, keep that shift hidden until resolved
           if (state.undoDelete) {
@@ -1279,11 +1445,22 @@ function bindFirebaseAuth() {
               }
             }
           }
-          render();
+          if (isUserTypingInLiveInput()) {
+            updateSyncStatusDom();
+          } else {
+            render();
+          }
         },
-        onTemplates: (cloudTemplates) => {
+        onTemplates: (cloudTemplates, meta) => {
+          state.cloudPendingTemplates = Boolean(meta?.hasPendingWrites);
+          state.cloudCacheTemplates = Boolean(meta?.fromCache);
+          recomputeCloudSyncFlags();
           state.customTemplates = sanitizeCustomTemplates(cloudTemplates);
-          render();
+          if (isUserTypingInLiveInput()) {
+            updateSyncStatusDom();
+          } else {
+            render();
+          }
         },
         onError: (err) => {
           const msg = translateFirebaseError(err);
@@ -1734,14 +1911,7 @@ function renderTopBar() {
     const displayName = state.user.displayName || state.user.email?.split('@')[0] || 'משתמש מחובר';
     const initial = displayName.charAt(0).toUpperCase();
     const safePhoto = safeHttpsUrl(state.user.photoURL);
-    const syncText = state.isOffline
-      ? 'לא מקוון (שמור מקומית)'
-      : state.cloudError
-        ? 'שגיאת סנכרון'
-        : state.cloudSynced
-          ? 'מסונכרן לענן'
-          : 'מסנכרן...';
-    const dotClass = state.cloudError || state.isOffline ? 'local' : 'online';
+    const { text: syncText, dotClass } = getCloudSyncStatusDisplay();
     authChipHtml = `
       <button type="button" class="auth-chip" data-action="open-auth" data-mode="account" id="btn-auth-status">
         <span class="auth-avatar">
@@ -1749,7 +1919,7 @@ function renderTopBar() {
         </span>
         <span class="auth-chip-text">
           <span class="auth-chip-name">${escapeHtml(displayName)}</span>
-          <span class="auth-chip-status"><span class="status-dot ${dotClass}"></span>${syncText}</span>
+          <span class="auth-chip-status"><span id="auth-chip-status-dot" class="status-dot ${dotClass}"></span><span id="auth-chip-status-text">${syncText}</span></span>
         </span>
       </button>
     `;
@@ -1772,6 +1942,7 @@ function renderTopBar() {
       </div>
 
       <div class="top-bar-actions">
+        <span id="settings-autosave-indicator" class="autosave-indicator" role="status" aria-live="polite" data-state="${state.settingsSaveState}">${getAutosaveLabel(state.settingsSaveState)}</span>
         ${authChipHtml}
       </div>
     </header>
@@ -2170,6 +2341,7 @@ function renderDashboardView() {
             <input
               id="shift-search-input"
               type="search"
+              enterkeyhint="search"
               class="m3-input search-input"
               placeholder="חפש הערה, חג או תאריך..."
               aria-label="חיפוש משמרות"
@@ -2725,7 +2897,7 @@ function renderSettingsView() {
 
             <div class="field-group">
               <label class="field-label" for="input-min-weekly-shifts" title="0 ללא יעד שבועי">יעד משמרות שבועי</label>
-              <input id="input-min-weekly-shifts" class="m3-input tabular" type="number" min="0" max="7" step="1" value="${Number(s.minWeeklyShifts ?? 5)}" data-setting-input="minWeeklyShifts" />
+              <input id="input-min-weekly-shifts" class="m3-input tabular" type="number" min="0" max="7" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(s.minWeeklyShifts ?? 5)}" data-setting-input="minWeeklyShifts" />
             </div>
           </div>
 
@@ -2782,13 +2954,13 @@ function renderSettingsView() {
                 ${isSecurity ? `מינימום אבטחה (${activeMinWage.hourly.toFixed(2)} ₪)` : `מינימום 2026 (${activeMinWage.hourly.toFixed(2)} ₪)`}
               </button>
             </label>
-            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100000" value="${escapeHtml(s.hourlyRate)}" data-setting-input="hourlyRate" />
+            <input id="input-hourly-rate" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100000" value="${escapeHtml(s.hourlyRate)}" data-setting-input="hourlyRate" />
           </div>`
             : `
           <div class="field-row-2">
             <div class="field-group">
               <label class="field-label" for="input-monthly-salary">שכר חודשי ברוטו (₪)</label>
-              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="10000000" value="${escapeHtml(s.monthlySalary)}" data-setting-input="monthlySalary" />
+              <input id="input-monthly-salary" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="next" min="0" max="10000000" value="${escapeHtml(s.monthlySalary)}" data-setting-input="monthlySalary" />
             </div>
             <div class="field-group">
               <label class="field-label" for="select-divisor">מכסת שעות חודשית</label>
@@ -2822,11 +2994,11 @@ function renderSettingsView() {
             ? `<div class="field-row-2">
                 <div class="field-group">
                   <label class="field-label" for="input-travel-daily" title="תקרה יומית: 22.60 ₪ ליום">דמי נסיעות ליום עבודה (₪)</label>
-                  <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="10000" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
+                  <input id="input-travel-daily" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="next" min="0" max="10000" value="${escapeHtml(s.travelDaily)}" data-setting-input="travelDaily" />
                 </div>
                 <div class="field-group">
                   <label class="field-label" for="input-travel-cap" title="למשל מחיר חופשי חודשי (0 = ללא תקרה)">תקרת נסיעות חודשית (₪)</label>
-                  <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100000" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
+                  <input id="input-travel-cap" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100000" value="${escapeHtml(s.travelMonthlyCap)}" data-setting-input="travelMonthlyCap" />
                 </div>
               </div>`
             : ''
@@ -2837,7 +3009,7 @@ function renderSettingsView() {
           <div class="m3-accordion-body">
             <div class="field-group" style="margin-bottom:0">
               <label class="field-label" for="input-global-ot" title="מתווסף לברוטו ולפנסיה בחודשים עם שעות עבודה בפועל (0 = לפי שעות בפועל)">גמול שעות נוספות גלובלי חודשי (₪ ברוטו)</label>
-              <input id="input-global-ot" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="1000000" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
+              <input id="input-global-ot" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="1000000" value="${Number(s.globalOvertimePay || 0)}" data-setting-input="globalOvertimePay" />
             </div>
           </div>
         </details>
@@ -2963,7 +3135,7 @@ function renderSettingsView() {
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="2">+2 משוחרר/ת</button>
             <button type="button" class="m3-chip" data-action="add-credit-points" data-delta="1">+1 תואר</button>
           </div>
-          <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="50" value="${escapeHtml(s.creditPoints)}" data-setting-input="creditPoints" />
+          <input id="input-credit-points" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="50" value="${escapeHtml(s.creditPoints)}" data-setting-input="creditPoints" />
         </div>
 
         <div class="m3-switch-row" title="כולל זיכוי מס 35% לפי סעיף 45א">
@@ -2988,7 +3160,7 @@ function renderSettingsView() {
                              s.enablePension
                                ? `<div class="field-group">
                                     <label class="field-label" for="input-pension-pct">אחוז עובד לפנסיה (%)</label>
-                                    <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" min="0" max="100" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
+                                    <input id="input-pension-pct" class="m3-input tabular" type="number" step="any" inputmode="decimal" enterkeyhint="done" min="0" max="100" value="${escapeHtml(s.pensionEmployeePct)}" data-setting-input="pensionEmployeePct" />
                                   </div>`
                                : ''
                            }
@@ -3097,11 +3269,11 @@ function renderSettingsView() {
             <div class="field-row-2">
               <div class="field-group">
                 <label class="field-label" for="input-default-break">הפסקה כברירת מחדל (דק׳)</label>
-                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="1440" step="1" inputmode="numeric" value="${escapeHtml(s.defaultBreakMinutes)}" data-setting-input="defaultBreakMinutes" />
+                <input id="input-default-break" class="m3-input tabular" type="number" min="0" max="1440" step="1" inputmode="numeric" enterkeyhint="next" value="${escapeHtml(s.defaultBreakMinutes)}" data-setting-input="defaultBreakMinutes" />
               </div>
               <div class="field-group">
                 <label class="field-label" for="input-night-bonus">תוספת הסכמית ללילה (%)</label>
-                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="200" step="any" inputmode="decimal" value="${escapeHtml(s.nightBonusPercent)}" data-setting-input="nightBonusPercent" />
+                <input id="input-night-bonus" class="m3-input tabular" type="number" min="0" max="200" step="any" inputmode="decimal" enterkeyhint="done" value="${escapeHtml(s.nightBonusPercent)}" data-setting-input="nightBonusPercent" />
               </div>
             </div>
 
@@ -3416,14 +3588,14 @@ function renderShiftModal(shift, rerenderClass) {
                 ? `
           <div class="field-group">
             <label class="field-label" for="shift-paid-hours">שעות משולמות ליום</label>
-            <input id="shift-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" required value="${escapeHtml(shift.paidHours ?? getDefaultLeaveDayHours(norm))}" data-shift-field="paidHours" />
+            <input id="shift-paid-hours" class="m3-input tabular" type="number" min="0.5" max="24" step="any" inputmode="decimal" enterkeyhint="next" required value="${escapeHtml(shift.paidHours ?? getDefaultLeaveDayHours(norm))}" data-shift-field="paidHours" />
           </div>`
                 : ''
           }
 
           <div class="field-group">
             <label class="field-label" for="shift-note">הערה (אופציונלי)</label>
-            <input id="shift-note" class="m3-input" type="text" maxlength="1000" placeholder="${isSecurity ? 'למשל: עמדת שער ראשי, סיור, מטווח, החלפה...' : 'למשל: משמרת צהריים, כוננות, החלפה...'}" value="${escapeHtml(shift.note || '')}" data-shift-field="note" />
+            <input id="shift-note" class="m3-input" type="text" maxlength="1000" enterkeyhint="done" placeholder="${isSecurity ? 'למשל: עמדת שער ראשי, סיור, מטווח, החלפה...' : 'למשל: משמרת צהריים, כוננות, החלפה...'}" value="${escapeHtml(shift.note || '')}" data-shift-field="note" />
           </div>
 
           ${
@@ -3435,7 +3607,7 @@ function renderShiftModal(shift, rerenderClass) {
               <div class="field-row-2">
                 <div class="field-group">
                   <label class="field-label" for="shift-break">הפסקה (דקות)</label>
-                  <input id="shift-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" value="${Number(shift.breakMinutes || 0)}" data-shift-field="breakMinutes" />
+                  <input id="shift-break" class="m3-input tabular" type="number" min="0" max="240" step="1" inputmode="numeric" enterkeyhint="done" value="${Number(shift.breakMinutes || 0)}" data-shift-field="breakMinutes" />
                 </div>
                 <div class="field-group">
                   <label class="field-label">סוג הפסקה</label>
@@ -3460,7 +3632,7 @@ function renderShiftModal(shift, rerenderClass) {
                   shift.useCustomRate
                     ? `
                   <div class="custom-rate-input-wrap">
-                    <input id="shift-custom-rate" class="m3-input tabular" type="number" min="1" max="100000" step="any" inputmode="decimal" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
+                    <input id="shift-custom-rate" class="m3-input tabular" type="number" min="1" max="100000" step="any" inputmode="decimal" enterkeyhint="done" required placeholder="הזן שכר שעתי בסיסי למשמרת (₪)" value="${escapeHtml(shift.customHourlyRate ?? '')}" data-shift-field="customHourlyRate" />
                     ${
                       recentCustomRates.length > 0
                         ? `<div class="chip-row">
@@ -3531,6 +3703,7 @@ function renderShiftModal(shift, rerenderClass) {
                   class="m3-input"
                   type="text"
                   maxlength="40"
+                  enterkeyhint="done"
                   placeholder="שמור משמרת זו כתבנית (שם תבנית)..."
                   value="${escapeHtml(state.modal?.templateName || '')}"
                   data-shift-modal-meta="templateName"
@@ -3634,7 +3807,7 @@ function renderAuthModal(mode, rerenderClass) {
             <div>
               <div style="font-weight:800;font-size:1.05rem">${escapeHtml(u.displayName || 'משתמש מחובר')}</div>
               <div style="font-size:0.86rem;color:var(--md-on-surface-variant)">${escapeHtml(u.email || '')}</div>
-              <div class="auth-chip-status" style="margin-top:4px"><span class="status-dot online"></span>סנכרון ענן פעיל</div>
+              <div class="auth-chip-status" style="margin-top:4px"><span class="status-dot ${getCloudSyncStatusDisplay().dotClass}"></span>${getCloudSyncStatusDisplay().text}</div>
             </div>
           </div>
 
@@ -3955,6 +4128,23 @@ document.addEventListener('click', async (e) => {
 
     case 'undo-delete':
       undoLastDelete();
+      break;
+
+    case 'dismiss-toast':
+      clearTimeout(toastTimer);
+      toastTimer = null;
+      state.toast = null;
+      renderToastOnly();
+      break;
+
+    case 'sw-apply-update':
+      flushPendingSettingsWrite();
+      commitPendingUndoDelete();
+      if (pendingSwWorker) {
+        pendingSwWorker.postMessage({ type: 'SKIP_WAITING' });
+      } else {
+        window.location.reload();
+      }
       break;
 
     case 'set-analytics-tab':
@@ -4828,16 +5018,52 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Register Offline PWA Service Worker cleanly (relative path supports GitHub Pages subpath)
+function promptSwUpdate(worker) {
+  if (!worker) return;
+  pendingSwWorker = worker;
+  showToast('גרסה חדשה זמינה', {
+    duration: 0,
+    actionLabel: 'רענן לעדכון',
+    actionType: 'sw-apply-update',
+    icon: ICONS.info,
+    actionIcon: ICONS.refresh,
+    dismissible: true,
+  });
+}
+
+// Register Offline PWA Service Worker with explicit user-confirmed update prompt
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swRefreshing) return;
+    swRefreshing = true;
+    window.location.reload();
+  });
+
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {
-      // Service worker registration is optional in non-HTTPS/private contexts
-    });
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        if (reg.waiting && navigator.serviceWorker.controller) {
+          promptSwUpdate(reg.waiting);
+        }
+        reg.addEventListener('updatefound', () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+              promptSwUpdate(reg.waiting || installing);
+            }
+          });
+        });
+      })
+      .catch(() => {
+        // Service worker registration is optional in non-HTTPS/private contexts
+      });
   });
 }
 
 // Boot
+requestPersistentStorage();
 readStateFromUrl();
 applyThemeAttributes();
 bindFirebaseAuth();
