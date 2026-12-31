@@ -14,12 +14,19 @@ import {
   sanitizeDiagText,
 } from '../src/lib/diagnostics.js';
 import {
+  PAYSLIP_LINE_SPECS,
   buildForm106Rows,
   evaluatePayslipComparison,
   evaluatePayslipLine,
   selectPayslipHints,
 } from '../src/lib/payslipDiff.js';
-import { DEFAULT_SETTINGS } from '../src/lib/israeliLaborLaw.js';
+import {
+  DEFAULT_SETTINGS,
+  GENERAL_SECTOR_PRESET,
+  calculatePayroll,
+  sanitizePayslipAudit,
+} from '../src/lib/israeliLaborLaw.js';
+import { buildBackupV4, migrateBackup } from '../src/lib/schema.js';
 import { renderAnnualAuditView } from '../src/views/annualAuditView.js';
 
 const ROOT = process.cwd();
@@ -117,7 +124,7 @@ test('ST4-4. PWA manifest shortcuts, icons exist, and SW supports offline asset 
   }
 
   const sw = readFileSync(join(ROOT, 'public/sw.js'), 'utf8');
-  assert.ok(sw.includes("sachar-pwa-v5"), 'SW cache name should be bumped to v5');
+  assert.ok(/sachar-pwa-v([6-9]|\d{2,})/.test(sw), 'SW cache name should be bumped to v6+');
   assert.ok(sw.includes('./asset-manifest.json'), 'SW should precache Vite asset-manifest.json');
   assert.ok(sw.includes("url.pathname.includes('/assets/')"), 'SW should runtime cache-first /assets/');
   assert.ok(sw.includes("caches.match('./index.html')"), 'SW must have navigation fallback to index.html');
@@ -358,4 +365,268 @@ test('ST4-8. B8 Form 106 rows & annualAuditView render %, history, and CSV expor
   assert.ok(auditHtml.includes('audit-diff-pct'), 'Expected percentage diff in audit table');
   assert.ok(auditHtml.includes('היסטוריית בדיקות תלוש שמורות'), 'Expected saved comparison history');
   assert.ok(auditHtml.includes('data-action="audit-jump-month"'));
+});
+
+test('ST4-9. Employer contribution lines: engine wiring, match within tolerance, empty actual, and no false alarms', () => {
+  const specByKey = new Map(PAYSLIP_LINE_SPECS.map((s) => [s.key, s]));
+  assert.equal(specByKey.get('employerPension')?.label, 'תגמולי פנסיה מעסיק');
+  assert.equal(specByKey.get('employerSeverance')?.label, 'פיצויים מעסיק');
+  assert.equal(specByKey.get('employerKH')?.label, 'קרן השתלמות מעסיק');
+  for (const key of ['employerPension', 'employerSeverance', 'employerKH']) {
+    assert.equal(specByKey.get(key)?.unit, 'ils');
+    assert.equal(specByKey.get(key)?.tolerance, 10);
+    assert.equal(specByKey.get(key)?.warnTolerance, 50);
+  }
+
+  // Real payroll engine summary (Security sector)
+  const shifts = Array.from({ length: 18 }, (_, i) => ({
+    id: `emp-sh-${i}`,
+    date: `2026-12-${String(i + 1).padStart(2, '0')}`,
+    startTime: '07:00',
+    endTime: '16:00',
+    entryType: 'work',
+  }));
+  const payroll = calculatePayroll(shifts, DEFAULT_SETTINGS, { referenceYmd: '2026-12-01' });
+  const net = payroll.netEstimate;
+  assert.ok(net.employerPension > 100);
+  assert.ok(net.employerSeverance > 100);
+  assert.ok(net.employerKH > 100);
+
+  // 1. Empty actual (omitted / '' / null / undefined) => status 'empty', not counted, no hints
+  const emptyCmp = evaluatePayslipComparison({
+    summary: payroll,
+    settings: DEFAULT_SETTINGS,
+    inputs: { employerPension: '', employerSeverance: null, employerKH: undefined },
+  });
+  assert.equal(emptyCmp.filledCount, 0);
+  assert.equal(emptyCmp.flaggedCount, 0);
+  assert.deepEqual(emptyCmp.hints, []);
+  for (const key of ['employerPension', 'employerSeverance', 'employerKH']) {
+    const row = emptyCmp.rows.find((r) => r.key === key);
+    assert.equal(row.expected, net[key]);
+    assert.equal(row.actual, null);
+    assert.equal(row.diff, null);
+    assert.equal(row.diffPct, null);
+    assert.equal(row.status, 'empty');
+  }
+
+  // 2. Match within ±10 ₪ tolerance => status 'ok', diff & diffPct computed, no false-alarm hints
+  const matchCmp = evaluatePayslipComparison({
+    summary: payroll,
+    settings: DEFAULT_SETTINGS,
+    inputs: {
+      employerPension: String(Math.round((net.employerPension - 6.5) * 100) / 100),
+      employerSeverance: String(net.employerSeverance),
+      employerKH: String(Math.round((net.employerKH + 8.2) * 100) / 100),
+    },
+  });
+  assert.equal(matchCmp.filledCount, 3);
+  assert.equal(matchCmp.flaggedCount, 0);
+  assert.deepEqual(matchCmp.hints, []);
+  for (const key of ['employerPension', 'employerSeverance', 'employerKH']) {
+    const row = matchCmp.rows.find((r) => r.key === key);
+    assert.equal(row.status, 'ok');
+    assert.ok(Number.isFinite(row.diff));
+    assert.ok(Number.isFinite(row.diffPct));
+  }
+
+  // 3. General sector without study fund (expected === 0): actual '0' causes NO false alarm
+  const generalSettings = { ...DEFAULT_SETTINGS, ...GENERAL_SECTOR_PRESET, enableKerenHishtalmut: false };
+  const generalPayroll = calculatePayroll(shifts, generalSettings, { referenceYmd: '2026-12-01' });
+  assert.equal(generalPayroll.netEstimate.employerKH, 0);
+  const zeroExpectedCmp = evaluatePayslipComparison({
+    summary: generalPayroll,
+    settings: generalSettings,
+    inputs: { employerKH: '0' },
+  });
+  const khRow = zeroExpectedCmp.rows.find((r) => r.key === 'employerKH');
+  assert.equal(khRow.status, 'ok');
+  assert.equal(khRow.diff, 0);
+  assert.equal(khRow.diffPct, 0);
+  assert.equal(zeroExpectedCmp.flaggedCount, 0);
+  assert.deepEqual(zeroExpectedCmp.hints, []);
+});
+
+test('ST4-10. Employer contribution gaps (> tolerance) compute ₪ and % diffs and emit base/rate Hebrew hints', () => {
+  const syntheticSummary = {
+    totals: {
+      totalNetHours: 180,
+      workPay: 9000,
+      havraaPay: 298.43,
+      travelPay: 452,
+      grandTotalPay: 9750.43,
+    },
+    netEstimate: {
+      incomeTax: 420,
+      btlTotal: 510,
+      pensionEmployee: 673.49,
+      khEmployee: 210,
+      netSalary: 7936.94,
+      employerPension: 720,
+      employerSeverance: 750,
+      employerKH: 630,
+    },
+  };
+
+  // Under-deposit minor (-30 ₪), under-deposit major (-250 ₪), over-deposit (+90 ₪) with custom khEmployerPct=5%
+  const customSettings = {
+    ...DEFAULT_SETTINGS,
+    employmentSector: 'general',
+    enableKerenHishtalmut: true,
+    khEmployerPct: 5,
+  };
+  const gapCmp = evaluatePayslipComparison({
+    summary: syntheticSummary,
+    settings: customSettings,
+    inputs: {
+      employerPension: '690',   // -30 ₪ (-4.2%) -> unfavorable_minor
+      employerSeverance: '500', // -250 ₪ (-33.3%) -> unfavorable_major
+      employerKH: '720',        // +90 ₪ (+14.3%) -> favorable
+    },
+  });
+
+  const erPenRow = gapCmp.rows.find((r) => r.key === 'employerPension');
+  assert.equal(erPenRow.status, 'unfavorable_minor');
+  assert.equal(erPenRow.diff, -30);
+  assert.equal(erPenRow.diffPct, -4.2);
+
+  const erSevRow = gapCmp.rows.find((r) => r.key === 'employerSeverance');
+  assert.equal(erSevRow.status, 'unfavorable_major');
+  assert.equal(erSevRow.diff, -250);
+  assert.equal(erSevRow.diffPct, -33.3);
+
+  const erKhRow = gapCmp.rows.find((r) => r.key === 'employerKH');
+  assert.equal(erKhRow.status, 'favorable');
+  assert.equal(erKhRow.diff, 90);
+  assert.equal(erKhRow.diffPct, 14.3);
+
+  const penHint = gapCmp.hints.find((h) => h.id === 'employer_pension');
+  const sevHint = gapCmp.hints.find((h) => h.id === 'employer_severance');
+  const khHint = gapCmp.hints.find((h) => h.id === 'employer_kh');
+  assert.ok(penHint, 'Expected employer_pension gap hint');
+  assert.ok(penHint.detail.includes('6.5%') && penHint.detail.includes('6%'), 'Hint must mention general 6.5% + 6%');
+  assert.ok(penHint.detail.includes('7.5%') && penHint.detail.includes('8.33%'), 'Hint must mention security 7.5% / 8.33%');
+
+  assert.ok(sevHint, 'Expected employer_severance gap hint');
+  assert.ok(sevHint.detail.includes('6%') && sevHint.detail.includes('6.5%'), 'Severance hint must mention general 6% / 6.5%');
+  assert.ok(sevHint.detail.includes('8.33%') && sevHint.detail.includes('7.5%'), 'Severance hint must mention security 8.33% / 7.5%');
+
+  assert.ok(khHint, 'Expected employer_kh gap hint');
+  assert.ok(khHint.detail.includes('5%'), 'KH hint must show study fund employer % from settings (5%)');
+});
+
+test('ST4-11. Employer zero-actual hints when expected > 10 mention waiting-period rules (security & general)', () => {
+  const summaryWithEmployer = {
+    totals: { totalNetHours: 160, workPay: 8000, grandTotalPay: 8000 },
+    netEstimate: {
+      employerPension: 600,
+      employerSeverance: 666.4,
+      employerKH: 600,
+      netSalary: 6800,
+    },
+  };
+
+  // Security sector waiting periods: 1 month for pension & severance, 2 months for study fund
+  const secCmp = evaluatePayslipComparison({
+    summary: summaryWithEmployer,
+    settings: { ...DEFAULT_SETTINGS, employmentSector: 'security' },
+    inputs: { employerPension: 0, employerSeverance: 0, employerKH: 0 },
+  });
+  for (const key of ['employerPension', 'employerSeverance', 'employerKH']) {
+    assert.equal(secCmp.rows.find((r) => r.key === key)?.status, 'unfavorable_major');
+  }
+  const secPen = secCmp.hints.find((h) => h.id === 'employer_pension');
+  const secSev = secCmp.hints.find((h) => h.id === 'employer_severance');
+  const secKh = secCmp.hints.find((h) => h.id === 'employer_kh');
+  assert.ok(secPen && secPen.detail.includes('חודש עבודה אחד') && secPen.detail.includes('רטרואקטיבית'));
+  assert.ok(secSev && secSev.detail.includes('חודש עבודה אחד') && secSev.detail.includes('רטרואקטיבית'));
+  assert.ok(secKh && secKh.detail.includes('חודשיים') && secKh.detail.includes('רטרואקטיבית'));
+
+  // General sector waiting periods: 3 months retroactive with active prior fund (6 months without)
+  const genHints = selectPayslipHints({
+    summary: summaryWithEmployer,
+    settings: { ...DEFAULT_SETTINGS, ...GENERAL_SECTOR_PRESET, enableKerenHishtalmut: true, khEmployerPct: 7.5 },
+    inputs: { employerPension: '0', employerSeverance: '0', employerKH: '0' },
+  });
+  const genPen = genHints.find((h) => h.id === 'employer_pension');
+  const genSev = genHints.find((h) => h.id === 'employer_severance');
+  const genKh = genHints.find((h) => h.id === 'employer_kh');
+  assert.ok(genPen && genPen.detail.includes('3 חודשים') && genPen.detail.includes('רטרואקטיבית'));
+  assert.ok(genSev && genSev.detail.includes('3 חודשים') && genSev.detail.includes('רטרואקטיבית'));
+  assert.ok(genKh && genKh.detail.includes('7.5%') && genKh.detail.includes('תקופת ההמתנה'));
+});
+
+test('ST4-12. Employer comparison UI inputs, Form 106 severance non-duplication, and backup v4 persistence', () => {
+  const shifts = [
+    { id: 'u1', date: '2026-12-01', startTime: '07:00', endTime: '16:00', entryType: 'work' },
+    { id: 'u2', date: '2026-12-02', startTime: '07:00', endTime: '16:00', entryType: 'work' },
+  ];
+  const html = renderAnnualAuditView({
+    shifts,
+    settings: DEFAULT_SETTINGS,
+    annualYear: 2026,
+    annualSubTab: 'audit',
+    auditYear: 2026,
+    auditMonth: 12,
+    auditInputs: {
+      '2026-12': {
+        employerPension: '0',
+        employerSeverance: '999',
+        employerKH: '50',
+      },
+    },
+  });
+
+  for (const [key, label] of [
+    ['employerPension', 'תגמולי פנסיה מעסיק'],
+    ['employerSeverance', 'פיצויים מעסיק'],
+    ['employerKH', 'קרן השתלמות מעסיק'],
+  ]) {
+    assert.ok(html.includes(label), `Audit UI missing label ${label}`);
+    const inputRe = new RegExp(`<input\\b[^>]*inputmode="decimal"[^>]*data-audit-input="${key}"[^>]*>`);
+    assert.ok(inputRe.test(html), `Audit UI missing decimal input for ${key}`);
+  }
+  assert.ok(html.includes('מעל הצפוי'), 'Favorable employer contribution should show מעל הצפוי');
+  assert.ok(html.includes('חסרה הפקדת תגמולי פנסיה מעסיק בתלוש זה'));
+
+  // Sanitize + Backup v4 round-trip persists all three employer fields
+  const rawAudit = {
+    '2026-12': {
+      employerPension: '612.35',
+      employerSeverance: 680.1,
+      employerKH: '450',
+      unknownField: '999',
+    },
+  };
+  assert.deepEqual(sanitizePayslipAudit(rawAudit), {
+    '2026-12': {
+      employerPension: '612.35',
+      employerSeverance: '680.1',
+      employerKH: '450',
+    },
+  });
+  const backupV4 = buildBackupV4({
+    settings: DEFAULT_SETTINGS,
+    shifts,
+    payslipAudit: rawAudit,
+    exportedAt: '2026-12-31T10:00:00.000Z',
+  });
+  const migrated = migrateBackup(backupV4, DEFAULT_SETTINGS);
+  assert.deepEqual(migrated.payslipAudit['2026-12'], {
+    employerPension: '612.35',
+    employerSeverance: '680.1',
+    employerKH: '450',
+  });
+
+  // Form 106 rows include employerSeverance once without duplication
+  const form106 = buildForm106Rows({
+    employerPension: 8500,
+    employerSeverance: 9100,
+    employerKH: 8400,
+    totalEmployerBenefits: 26000,
+  });
+  const sevRows = form106.filter((r) => r.key === 'employerSeverance');
+  assert.equal(sevRows.length, 1, 'employerSeverance must appear once in Form 106 rows');
+  assert.equal(sevRows[0].group, 'employer');
+  assert.equal(sevRows[0].amount, 9100);
 });

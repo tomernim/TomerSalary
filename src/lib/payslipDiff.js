@@ -97,6 +97,33 @@ export const PAYSLIP_LINE_SPECS = Object.freeze([
     tolerance: 10,
     warnTolerance: 50,
   }),
+  Object.freeze({
+    key: 'employerPension',
+    label: 'תגמולי פנסיה מעסיק',
+    unit: 'ils',
+    kind: 'employer',
+    bold: false,
+    tolerance: 10,
+    warnTolerance: 50,
+  }),
+  Object.freeze({
+    key: 'employerSeverance',
+    label: 'פיצויים מעסיק',
+    unit: 'ils',
+    kind: 'employer',
+    bold: false,
+    tolerance: 10,
+    warnTolerance: 50,
+  }),
+  Object.freeze({
+    key: 'employerKH',
+    label: 'קרן השתלמות מעסיק',
+    unit: 'ils',
+    kind: 'employer',
+    bold: false,
+    tolerance: 10,
+    warnTolerance: 50,
+  }),
 ]);
 
 function parseNumericInput(raw) {
@@ -157,8 +184,9 @@ export function evaluatePayslipLine({
     diffPct = 0;
   }
 
-  const isUnfavorable = kind === 'income' ? diff < -tol : diff > tol;
-  const isFavorable = kind === 'income' ? diff > tol : diff < -tol;
+  const isBenefitOrIncome = kind === 'income' || kind === 'employer';
+  const isUnfavorable = isBenefitOrIncome ? diff < -tol : diff > tol;
+  const isFavorable = isBenefitOrIncome ? diff > tol : diff < -tol;
 
   let status = 'ok';
   if (Math.abs(diff) <= tol) {
@@ -207,6 +235,9 @@ export function selectPayslipHints({ summary, settings = {}, inputs = {}, rows =
   const actualIncomeTax = getActual('incomeTax');
   const actualPension = getActual('pensionEmployee');
   const actualKH = getActual('khEmployee');
+  const actualEmployerPension = getActual('employerPension');
+  const actualEmployerSeverance = getActual('employerSeverance');
+  const actualEmployerKH = getActual('employerKH');
 
   const expectedHours = Number(t.totalNetHours || 0);
   const expectedWork = Number(t.workPay || 0);
@@ -216,6 +247,21 @@ export function selectPayslipHints({ summary, settings = {}, inputs = {}, rows =
   const expectedTax = Number(net.incomeTax || 0);
   const expectedPension = Number(net.pensionEmployee || 0);
   const expectedKH = Number(net.khEmployee || 0);
+  const expectedEmployerPension = Number(net.employerPension || 0);
+  const expectedEmployerSeverance = Number(net.employerSeverance || 0);
+  const expectedEmployerKH = Number(net.employerKH || 0);
+
+  const resolveSettingPct = (val, fallback) => {
+    if (val === '' || val === null || val === undefined || typeof val === 'boolean') return fallback;
+    const n = Number(val);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
+  const pensionEmployerPct = resolveSettingPct(
+    settings?.pensionEmployerPct,
+    isSecurity ? 7.5 : 6.5,
+  );
+  const severancePct = resolveSettingPct(settings?.severancePct, isSecurity ? 8.33 : 6);
+  const khEmployerPct = resolveSettingPct(settings?.khEmployerPct, 7.5);
 
   const hints = [];
 
@@ -362,6 +408,87 @@ export function selectPayslipHints({ summary, settings = {}, inputs = {}, rows =
     });
   }
 
+  // 9. Employer pension contributions (תגמולי פנסיה מעסיק) — waiting period or base/rate mismatch
+  if (expectedEmployerPension > 10 && actualEmployerPension !== null && actualEmployerPension === 0) {
+    hints.push({
+      id: 'employer_pension',
+      severity: 'warning',
+      title: 'חסרה הפקדת תגמולי פנסיה מעסיק בתלוש זה',
+      detail: isSecurity
+        ? 'לפי סעיף 18 בהסכם וצו ההרחבה באבטחה, הפקדת מעסיק לפנסיה מתחילה בתום חודש עבודה אחד (רטרואקטיבית מיום 1). אם עבר חודש — פנה למדור שכר.'
+        : 'אם יש לך קופת פנסיה פעילה קודמת, הפקדת המעסיק חייבת להתחיל רטרואקטיבית לאחר 3 חודשים (וללא קופה פעילה — לאחר 6 חודשים). אם תקופת ההמתנה חלפה — פנה למדור שכר.',
+    });
+  } else if (
+    actualEmployerPension !== null &&
+    actualEmployerPension !== 0 &&
+    Math.abs(actualEmployerPension - expectedEmployerPension) > 10
+  ) {
+    const customErPctNote =
+      Math.abs(pensionEmployerPct - (isSecurity ? 7.5 : 6.5)) > 0.01
+        ? ` (בהגדרות שלך: ${pensionEmployerPct}%)`
+        : '';
+    hints.push({
+      id: 'employer_pension',
+      severity: actualEmployerPension < expectedEmployerPension - 10 ? 'warning' : 'info',
+      title: 'פער בתגמולי פנסיה מעסיק — בדוק שכר קובע ואחוזי הפרשה',
+      detail: `בתלוש הופקדו ${formatCurrencyILS(actualEmployerPension)} מול ${formatCurrencyILS(expectedEmployerPension)} צפויים${customErPctNote}. בדוק את בסיס השכר הפנסיוני ואת שיעורי ההפרשה: במגזר הכללי 6.5% תגמולי מעסיק + 6% פיצויים (על שכר יסוד), ובענף האבטחה 7.5% תגמולי מעסיק ו-8.33% פיצויים (6% פיצויים על שעות נוספות ושבת, ו-5% תגמולים על נסיעות).`,
+    });
+  }
+
+  // 10. Employer severance component (פיצויים מעסיק) — waiting period or base/rate mismatch
+  if (
+    expectedEmployerSeverance > 10 &&
+    actualEmployerSeverance !== null &&
+    actualEmployerSeverance === 0
+  ) {
+    hints.push({
+      id: 'employer_severance',
+      severity: 'warning',
+      title: 'חסרה הפקדת פיצויים מעסיק בתלוש זה',
+      detail: isSecurity
+        ? 'לפי סעיפים 18–19 בהסכם וצו ההרחבה באבטחה, הפרשת מעסיק לפיצויים מתחילה בתום חודש עבודה אחד (רטרואקטיבית מיום 1). אם עבר חודש — פנה למדור שכר.'
+        : 'אם יש לך קופת פנסיה פעילה קודמת, הפרשת הפיצויים לפנסיה חייבת להתחיל רטרואקטיבית לאחר 3 חודשים (וללא קופה פעילה — לאחר 6 חודשים). אם תקופת ההמתנה חלפה — פנה למדור שכר.',
+    });
+  } else if (
+    actualEmployerSeverance !== null &&
+    actualEmployerSeverance !== 0 &&
+    Math.abs(actualEmployerSeverance - expectedEmployerSeverance) > 10
+  ) {
+    const customSevPctNote =
+      Math.abs(severancePct - (isSecurity ? 8.33 : 6)) > 0.01
+        ? ` (בהגדרות שלך: ${severancePct}%)`
+        : '';
+    hints.push({
+      id: 'employer_severance',
+      severity: actualEmployerSeverance < expectedEmployerSeverance - 10 ? 'warning' : 'info',
+      title: 'פער בפיצויים מעסיק — בדוק שכר קובע ואחוז הפרשה',
+      detail: `בתלוש הופקדו ${formatCurrencyILS(actualEmployerSeverance)} מול ${formatCurrencyILS(expectedEmployerSeverance)} צפויים${customSevPctNote}. בדוק את בסיס השכר הפנסיוני ואת שיעור הפיצויים: במגזר הכללי 6% פיצויים (לצד 6.5% תגמולי מעסיק), ובענף האבטחה 8.33% על שכר יסוד והבראה ו-6% על שעות נוספות ושבת (לצד 7.5% תגמולי מעסיק).`,
+    });
+  }
+
+  // 11. Employer study fund (קרן השתלמות מעסיק) — waiting period or base/rate mismatch
+  if (expectedEmployerKH > 10 && actualEmployerKH !== null && actualEmployerKH === 0) {
+    hints.push({
+      id: 'employer_kh',
+      severity: 'warning',
+      title: 'חסרה הפקדת קרן השתלמות מעסיק בתלוש זה',
+      detail: isSecurity
+        ? `לפי סעיף 24 בהסכם וצו ההרחבה באבטחה, הפקדת מעסיק לקרן השתלמות (${khEmployerPct}% מעסיק) מתחילה לאחר חודשיים עבודה רטרואקטיבית מיום 1. אם עברו חודשיים — פנה למדור שכר.`
+        : `הגדרת קרן השתלמות פעילה (${khEmployerPct}% מעסיק), אך בתלוש מופיע 0 ₪. בדוק אם חלפה תקופת ההמתנה בחוזה העבודה או בצו ההרחבה ופנה למדור שכר.`,
+    });
+  } else if (
+    actualEmployerKH !== null &&
+    actualEmployerKH !== 0 &&
+    Math.abs(actualEmployerKH - expectedEmployerKH) > 10
+  ) {
+    hints.push({
+      id: 'employer_kh',
+      severity: actualEmployerKH < expectedEmployerKH - 10 ? 'warning' : 'info',
+      title: 'פער בקרן השתלמות מעסיק — בדוק בסיס הפקדה ואחוז מעסיק',
+      detail: `בתלוש הופקדו ${formatCurrencyILS(actualEmployerKH)} מול ${formatCurrencyILS(expectedEmployerKH)} צפויים (שיעור מעסיק בהגדרות: ${khEmployerPct}%). בדוק את בסיס ההפקדה לקרן השתלמות${isSecurity ? ' (שכר יסוד בפועל + הבראה בהסכם מול שכר מינימום + הבראה בצו 2022)' : ' (שכר יסוד קובע בחוזה)'} והאם הוחלה התקרה הפטורה ממס (15,712 ₪).`,
+    });
+  }
+
   return hints;
 }
 
@@ -383,6 +510,9 @@ export function evaluatePayslipComparison({ summary, settings = {}, inputs = {} 
     pensionEmployee: Number(net.pensionEmployee || 0),
     khEmployee: Number(net.khEmployee || 0),
     netSalary: Number(net.netSalary || 0),
+    employerPension: Number(net.employerPension || 0),
+    employerSeverance: Number(net.employerSeverance || 0),
+    employerKH: Number(net.employerKH || 0),
   };
 
   const rows = PAYSLIP_LINE_SPECS.map((spec) =>

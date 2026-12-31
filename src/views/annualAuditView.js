@@ -622,7 +622,7 @@ function renderPayslipAuditSubTab({ shifts, settings, auditYear, auditMonth, aud
                     statusHtml = `<span class="tag-pill error">${r.status === 'unfavorable_major' ? 'פער לבדיקה' : 'סטייה קלה'}</span>`;
                     diffClass = 'audit-diff-neg';
                   } else if (r.status === 'favorable') {
-                    statusHtml = `<span class="audit-status-pos">${r.kind === 'income' ? 'מעל הצפוי' : 'ניכוי נמוך'}</span>`;
+                    statusHtml = `<span class="audit-status-pos">${r.kind === 'deduction' ? 'ניכוי נמוך' : 'מעל הצפוי'}</span>`;
                     diffClass = 'audit-diff-pos';
                   }
                 }

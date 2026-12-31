@@ -639,6 +639,9 @@ export const PAYSLIP_AUDIT_KEYS = [
   'pensionEmployee',
   'khEmployee',
   'netSalary',
+  'employerPension',
+  'employerSeverance',
+  'employerKH',
 ];
 
 const PAYSLIP_AUDIT_KEY_SET = new Set(PAYSLIP_AUDIT_KEYS);
